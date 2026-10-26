@@ -113,8 +113,23 @@ export function worktreeRoot(): string {
   return path.join(os.homedir(), '.claude-session-manager', 'worktrees');
 }
 
-export function repoWorktreePath(root: string, taskId: string, branch: string, repoPath: string): string {
-  return path.join(root, `${taskId}-${branch}`, path.basename(repoPath));
+/** dirName defaults to the repo's basename; createTaskWorktrees passes a disambiguated one. */
+export function repoWorktreePath(
+  root: string, taskId: string, branch: string, repoPath: string, dirName: string = path.basename(repoPath),
+): string {
+  return path.join(root, `${taskId}-${branch}`, dirName);
+}
+
+/** Basename when unique within the task; parent-prefixed ("blockchain-api") when repos share one. */
+function worktreeDirNames(repos: string[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const r of repos) counts.set(path.basename(r), (counts.get(path.basename(r)) ?? 0) + 1);
+  const names = new Map<string, string>();
+  for (const r of repos) {
+    const base = path.basename(r);
+    names.set(r, counts.get(base)! > 1 ? `${path.basename(path.dirname(path.resolve(r)))}-${base}` : base);
+  }
+  return names;
 }
 
 /** The repository's top-level directory, or null when repoPath is not inside one. */
@@ -139,7 +154,7 @@ function validateRepo(repoPath: string): void {
 /**
  * All-or-nothing: either every repo gets a worktree on `branch`, or the ones created in this
  * call are removed and a WorktreeError is thrown. Worktrees in `existing` are never removed here,
- * and branches are never deleted (a rolled-back branch stays behind, unrecorded).
+ * and a branch is deleted (safe `-d` only) only for worktrees this call created on a new branch.
  */
 export function createTaskWorktrees(opts: {
   repos: string[];
@@ -151,23 +166,21 @@ export function createTaskWorktrees(opts: {
   const { repos, root, taskId, branch, existing } = opts;
 
   // Everything that needs no network happens before any repo is touched.
+  const dirNames = worktreeDirNames(repos);
   const targets = new Map<string, string>();
-  for (const repo of repos) {
+  repos.forEach((repo, i) => {
     validateRepo(repo);
-    const target = repoWorktreePath(root, taskId, branch, repo);
-    for (const [other, otherTarget] of targets) {
-      if (otherTarget === target) {
-        throw new WorktreeError(
-          `${repo} and ${other} share the directory name "${path.basename(repo)}"; rename one`,
-          repo,
-        );
-      }
+    const target = repoWorktreePath(root, taskId, branch, repo, dirNames.get(repo));
+    // Still colliding after disambiguation means the same repo is listed twice.
+    const dup = repos.slice(0, i).find(o => targets.get(o) === target);
+    if (dup !== undefined) {
+      throw new WorktreeError(`${repo} is listed more than once (also as ${dup})`, repo);
     }
     targets.set(repo, target);
-  }
+  });
 
   const worktrees: TaskWorktree[] = [];
-  const created: TaskWorktree[] = [];
+  const created: Array<TaskWorktree & { newBranch: boolean }> = [];
   const warnings: string[] = [];
 
   const rollback = () => {
@@ -176,6 +189,11 @@ export function createTaskWorktrees(opts: {
         removeWorktree(wt.repo, wt.path);
         fs.rmdirSync(path.dirname(wt.path)); // only succeeds when empty
       } catch { /* best effort: the original error is the one to report */ }
+      // Only a branch this attempt created, and only the safe delete: git refuses if it has
+      // commits. Normal removal never deletes branches; this is rollback alone.
+      if (wt.newBranch) {
+        try { git(wt.repo, ['branch', '-d', wt.branch]); } catch { /* refused: leave it */ }
+      }
     }
   };
 
@@ -209,7 +227,7 @@ export function createTaskWorktrees(opts: {
 
       addWorktree(repo, target, branch, from);
       const wt = { repo, path: target, branch };
-      created.push(wt);
+      created.push({ ...wt, newBranch: from !== null });
       worktrees.push(wt);
     }
   } catch (err) {

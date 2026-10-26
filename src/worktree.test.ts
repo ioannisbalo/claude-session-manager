@@ -231,15 +231,47 @@ describe('task worktrees', () => {
     expect(fs.existsSync(path.join(tmp, 'task-11-s'))).toBe(false);
   });
 
-  it('rejects two repos that would share a worktree directory name', () => {
+  it('prefixes the parent directory name when two repos share a basename', () => {
     const a = makeRepo('dup');
-    const other = path.join(tmp, 'elsewhere');
-    fs.mkdirSync(other);
-    const b = path.join(other, 'dup');
+    const b = path.join(tmp, 'elsewhere', 'dup');
+    fs.mkdirSync(path.dirname(b));
     execFileSync('git', ['clone', a, b], { stdio: 'pipe' });
-    expect(() => createTaskWorktrees({ repos: [a, b], root: tmp, taskId: 'task-12', branch: 'd', existing: [] }))
+    const plain = makeRepo('solo');
+    const { worktrees } = createTaskWorktrees({ repos: [a, b, plain], root: tmp, taskId: 'task-12', branch: 'd', existing: [] });
+    const dir = path.join(tmp, 'task-12-d');
+    expect(worktrees.map(w => w.path)).toEqual([
+      path.join(dir, `${path.basename(tmp)}-dup`),
+      path.join(dir, 'elsewhere-dup'),
+      path.join(dir, 'solo'),
+    ]);
+    expect(worktrees.every(w => fs.existsSync(w.path))).toBe(true);
+  });
+
+  it('rejects the same repo listed twice', () => {
+    const a = makeRepo('twice');
+    expect(() => createTaskWorktrees({ repos: [a, a], root: tmp, taskId: 'task-14', branch: 't', existing: [] }))
       .toThrow(WorktreeError);
-    expect(fs.existsSync(path.join(tmp, 'task-12-d'))).toBe(false);
+    expect(fs.existsSync(path.join(tmp, 'task-14-t'))).toBe(false);
+  });
+
+  it('deletes the branches it created on rollback, so a retry succeeds', () => {
+    const good = makeRepo('rg');
+    const bad = makeRepo('rb');
+    execFileSync('git', ['branch', 'retry'], { cwd: bad });
+    expect(() => createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-15', branch: 'retry', existing: [] }))
+      .toThrow(WorktreeError);
+    expect(branchExists(good, 'retry')).toBe(false);
+    expect(branchExists(bad, 'retry')).toBe(true); // not ours: untouched
+    execFileSync('git', ['branch', '-D', 'retry'], { cwd: bad }); // the user fixes the failing repo
+    const { worktrees } = createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-15', branch: 'retry', existing: [] });
+    expect(worktrees).toHaveLength(2);
+  });
+
+  it('normal removal never deletes the branch', () => {
+    const good = makeRepo('kg');
+    const { worktrees } = createTaskWorktrees({ repos: [good], root: tmp, taskId: 'task-16', branch: 'unsafe', existing: [] });
+    removeTaskWorktrees(worktrees);
+    expect(branchExists(good, 'unsafe')).toBe(true);
   });
 
   it('reuses a branch recorded in this task and does not re-create it', () => {
