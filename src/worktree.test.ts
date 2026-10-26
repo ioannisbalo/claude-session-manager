@@ -271,6 +271,7 @@ describe('task worktrees', () => {
     const good = makeRepo('fg');
     const bad = makeRepo('fb');
     git(good, 'checkout', '-b', 'BLOC-9999-wip'); // HEAD is not origin/HEAD, as in many real clones
+    git(good, 'commit', '--allow-empty', '-m', 'wip'); // and has commits the base lacks
     execFileSync('git', ['branch', 'feat'], { cwd: bad });
     expect(() => createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-17', branch: 'feat', existing: [] }))
       .toThrow(WorktreeError);
