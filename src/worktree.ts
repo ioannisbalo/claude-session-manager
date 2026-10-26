@@ -250,7 +250,7 @@ export function createTaskWorktrees(opts: {
       if (branchExists(repo, branch)) {
         if (!record) {
           throw new WorktreeError(
-            `${repo}: branch "${branch}" already exists and does not belong to this task. Set a ticketKey or title that yields a different branch name.`,
+            `${repo}: branch "${branch}" already exists and does not belong to this task. If another task owns it, set a ticketKey or title that yields a different branch name. If it is left over from a failed attempt, delete it with \`git branch -D ${branch}\` and try again.`,
             repo,
           );
         }

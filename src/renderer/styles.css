@@ -649,8 +649,10 @@ html, body {
 #notice {
   position: fixed;
   left: 12px;
-  bottom: 12px;
+  bottom: 72px; /* clears #new-session-btn */
   max-width: 420px;
+  max-height: 40vh;
+  overflow: auto;
   padding: 8px 12px;
   background: var(--bg-active);
   color: var(--text-primary);

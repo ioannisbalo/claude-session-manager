@@ -657,8 +657,10 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
           // No session, and task.worktrees is untouched. Rollback removes what this attempt
           // created, but a branch git created before failing can survive it.
           showNotice(
-            `Could not create worktrees. No session was started.\n${result.error}\n` +
-            'Anything left behind is named above; a leftover branch can be removed with git branch -D.',
+            `Could not create worktrees. No session was started.\n${result.error}` +
+            (result.error.includes('could not clean up:')
+              ? '\nAnything left behind is named above; a leftover branch can be removed with git branch -D.'
+              : ''),
             'error', 0,
           );
           return;
@@ -666,12 +668,23 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         // The task root is the parent of a returned worktree, never rebuilt: directory names
         // are disambiguated when two repos share a basename.
         const root = result.worktrees[0].path.replace(/\/[^/]+\/?$/, '');
-        const kept = (task.worktrees ?? []).filter(w => w.branch !== result.worktrees[0].branch);
-        task.worktrees = [...kept, ...result.worktrees];
-        session = await window.api.createSessionAt(root);
-        scheduleSave();
+        const returned = result.worktrees;
+        const kept = (task.worktrees ?? []).filter(w => !returned.some(r => r.repo === w.repo && r.branch === w.branch));
+        task.worktrees = [...kept, ...returned];
+        scheduleSave(); // true as soon as the IPC returned, whatever happens to the session
+        let spawnError = '';
+        try {
+          session = await window.api.createSessionAt(root);
+        } catch (err) {
+          session = null;
+          spawnError = err instanceof Error ? err.message : String(err);
+        }
         if (!session) {
-          showNotice(`Worktrees were created at ${root} but the session could not be started. Press + again to retry.`, 'error', 0);
+          showNotice(
+            `Worktrees were created at ${root} but the session could not be started. Press + again to retry.` +
+            (spawnError ? `\n${spawnError}` : ''),
+            'error', 0,
+          );
           return;
         }
         if (result.warnings.length > 0) showNotice(result.warnings.join('\n'), 'warn', 0);
