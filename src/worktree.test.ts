@@ -14,6 +14,8 @@ import {
   removeWorktree,
   worktreeRoot,
   repoWorktreePath,
+  createTaskWorktrees,
+  removeTaskWorktrees,
 } from './worktree';
 
 let tmp: string;
@@ -156,5 +158,132 @@ describe('worktree primitives', () => {
 
   it('roots worktrees under the home directory', () => {
     expect(worktreeRoot()).toBe(path.join(os.homedir(), '.claude-session-manager', 'worktrees'));
+  });
+});
+
+describe('task worktrees', () => {
+  it('creates a worktree per repo on one shared branch', () => {
+    const repos = [makeRepo('m1'), makeRepo('m2')];
+    const { worktrees } = createTaskWorktrees({ repos, root: tmp, taskId: 'task-1', branch: 'shared-x', existing: [] });
+    expect(worktrees).toHaveLength(2);
+    expect(worktrees.every(w => w.branch === 'shared-x')).toBe(true);
+    expect(worktrees.every(w => fs.existsSync(w.path))).toBe(true);
+  });
+
+  it('warns but still creates when the fetch fails', () => {
+    const repo = makeRepo('offline');
+    // Point origin at nothing so fetch fails while origin/HEAD stays resolvable.
+    execFileSync('git', ['remote', 'set-url', 'origin', path.join(tmp, 'gone')], { cwd: repo });
+    const result = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-6', branch: 'off', existing: [] });
+    expect(result.worktrees).toHaveLength(1);
+    expect(result.warnings.join(' ')).toMatch(/fetch/i);
+  });
+
+  // Spec failure table: an unregistered directory in the way must not be written into
+  it('refuses when the worktree path exists but is not a registered worktree', () => {
+    const repo = makeRepo('occupied');
+    fs.mkdirSync(path.join(tmp, 'task-7-occ', 'occupied'), { recursive: true });
+    expect(() => createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-7', branch: 'occ', existing: [] }))
+      .toThrow(WorktreeError);
+  });
+
+  // Review Focus #2
+  it('removes what it made and throws when one repo fails', () => {
+    const good = makeRepo('g');
+    const bad = path.join(tmp, 'not-a-repo');
+    fs.mkdirSync(bad, { recursive: true });
+    expect(() => createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-2', branch: 'b', existing: [] }))
+      .toThrow(WorktreeError);
+    expect(fs.existsSync(path.join(tmp, 'task-2-b', 'g'))).toBe(false);
+  });
+
+  it('rolls back worktrees made in this attempt when a later repo fails mid-way', () => {
+    const good = makeRepo('first');
+    const bad = makeRepo('second');
+    execFileSync('git', ['branch', 'clash'], { cwd: bad });
+    const err = (() => {
+      try {
+        createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-9', branch: 'clash', existing: [] });
+      } catch (e) { return e as WorktreeError; }
+    })();
+    expect(err).toBeInstanceOf(WorktreeError);
+    expect(err!.message).toMatch(/second/);
+    expect(fs.existsSync(path.join(tmp, 'task-9-clash', 'first'))).toBe(false);
+    expect(execFileSync('git', ['worktree', 'list'], { cwd: good, encoding: 'utf8' })).not.toContain('task-9');
+  });
+
+  it('does not remove worktrees from a previous attempt on rollback', () => {
+    const kept = makeRepo('kept');
+    const bad = makeRepo('bad');
+    const first = createTaskWorktrees({ repos: [kept], root: tmp, taskId: 'task-10', branch: 'keep', existing: [] }).worktrees;
+    execFileSync('git', ['branch', 'keep'], { cwd: bad });
+    expect(() => createTaskWorktrees({ repos: [kept, bad], root: tmp, taskId: 'task-10', branch: 'keep', existing: first }))
+      .toThrow(WorktreeError);
+    expect(fs.existsSync(first[0].path)).toBe(true);
+  });
+
+  it('rejects a subdirectory of a repository', () => {
+    const repo = makeRepo('proj');
+    const sub = path.join(repo, 'pkg', 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    expect(() => createTaskWorktrees({ repos: [sub], root: tmp, taskId: 'task-11', branch: 's', existing: [] }))
+      .toThrow(/top level|top-level/);
+    expect(fs.existsSync(path.join(tmp, 'task-11-s'))).toBe(false);
+  });
+
+  it('rejects two repos that would share a worktree directory name', () => {
+    const a = makeRepo('dup');
+    const other = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(other);
+    const b = path.join(other, 'dup');
+    execFileSync('git', ['clone', a, b], { stdio: 'pipe' });
+    expect(() => createTaskWorktrees({ repos: [a, b], root: tmp, taskId: 'task-12', branch: 'd', existing: [] }))
+      .toThrow(WorktreeError);
+    expect(fs.existsSync(path.join(tmp, 'task-12-d'))).toBe(false);
+  });
+
+  it('reuses a branch recorded in this task and does not re-create it', () => {
+    const repo = makeRepo('r');
+    const first = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-3', branch: 'reuse-me', existing: [] }).worktrees;
+    removeTaskWorktrees(first);
+    const again = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-3', branch: 'reuse-me', existing: first }).worktrees;
+    expect(again[0].path).toBe(first[0].path);
+  });
+
+  it('reuses an existing worktree directory that is registered to this task', () => {
+    const repo = makeRepo('restart');
+    const first = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-8', branch: 'again', existing: [] }).worktrees;
+    // The directory is still there — a restart, not an error.
+    const second = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-8', branch: 'again', existing: first }).worktrees;
+    expect(second[0].path).toBe(first[0].path);
+    expect(fs.existsSync(second[0].path)).toBe(true);
+  });
+
+  // Review Focus #1
+  it('refuses a branch that exists but is not this task\'s', () => {
+    const repo = makeRepo('h');
+    execFileSync('git', ['branch', 'taken'], { cwd: repo });
+    expect(() => createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-4', branch: 'taken', existing: [] }))
+      .toThrow(/ticketKey/);
+  });
+
+  it('reports a dirty worktree instead of throwing on removal', () => {
+    const repo = makeRepo('i');
+    const { worktrees } = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-5', branch: 'd', existing: [] });
+    fs.writeFileSync(path.join(worktrees[0].path, 'dirty.txt'), 'x');
+    const failed = removeTaskWorktrees(worktrees);
+    expect(failed).toHaveLength(1);
+    expect(fs.existsSync(worktrees[0].path)).toBe(true);
+  });
+
+  it('reports an empty record and still removes the others', () => {
+    const repo = makeRepo('k');
+    const { worktrees } = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-13', branch: 'e', existing: [] });
+    const bogus = { repo: '', path: '', branch: '' };
+    const failed = removeTaskWorktrees([bogus, ...worktrees]);
+    expect(failed).toHaveLength(1);
+    expect(failed[0].worktree).toBe(bogus);
+    expect(failed[0].reason).toMatch(/invalid/i);
+    expect(fs.existsSync(worktrees[0].path)).toBe(false);
   });
 });

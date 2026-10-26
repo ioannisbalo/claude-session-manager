@@ -3,6 +3,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { TaskWorktree } from './app-state-logic';
 
 export class WorktreeError extends Error {
   constructor(message: string, readonly repo: string) {
@@ -114,4 +115,121 @@ export function worktreeRoot(): string {
 
 export function repoWorktreePath(root: string, taskId: string, branch: string, repoPath: string): string {
   return path.join(root, `${taskId}-${branch}`, path.basename(repoPath));
+}
+
+/** The repository's top-level directory, or null when repoPath is not inside one. */
+function repoToplevel(repoPath: string): string | null {
+  try {
+    return fs.realpathSync(git(repoPath, ['rev-parse', '--show-toplevel']).trim());
+  } catch {
+    return null;
+  }
+}
+
+function validateRepo(repoPath: string): void {
+  if (!repoPath || !isGitRepo(repoPath)) {
+    throw new WorktreeError(`${repoPath}: not a git repository`, repoPath);
+  }
+  // isGitRepo is also true inside a subdirectory, whose worktree would be the whole repo.
+  if (repoToplevel(repoPath) !== fs.realpathSync(repoPath)) {
+    throw new WorktreeError(`${repoPath}: not the top level of a git repository`, repoPath);
+  }
+}
+
+/**
+ * All-or-nothing: either every repo gets a worktree on `branch`, or the ones created in this
+ * call are removed and a WorktreeError is thrown. Worktrees in `existing` are never removed here,
+ * and branches are never deleted (a rolled-back branch stays behind, unrecorded).
+ */
+export function createTaskWorktrees(opts: {
+  repos: string[];
+  root: string;
+  taskId: string;
+  branch: string;
+  existing: TaskWorktree[];
+}): { worktrees: TaskWorktree[]; warnings: string[] } {
+  const { repos, root, taskId, branch, existing } = opts;
+
+  // Everything that needs no network happens before any repo is touched.
+  const targets = new Map<string, string>();
+  for (const repo of repos) {
+    validateRepo(repo);
+    const target = repoWorktreePath(root, taskId, branch, repo);
+    for (const [other, otherTarget] of targets) {
+      if (otherTarget === target) {
+        throw new WorktreeError(
+          `${repo} and ${other} share the directory name "${path.basename(repo)}"; rename one`,
+          repo,
+        );
+      }
+    }
+    targets.set(repo, target);
+  }
+
+  const worktrees: TaskWorktree[] = [];
+  const created: TaskWorktree[] = [];
+  const warnings: string[] = [];
+
+  const rollback = () => {
+    for (const wt of created.reverse()) {
+      try {
+        removeWorktree(wt.repo, wt.path);
+        fs.rmdirSync(path.dirname(wt.path)); // only succeeds when empty
+      } catch { /* best effort: the original error is the one to report */ }
+    }
+  };
+
+  try {
+    for (const repo of repos) {
+      const target = targets.get(repo)!;
+      const record = existing.find(w => w.repo === repo && w.branch === branch);
+
+      if (fs.existsSync(target)) {
+        if (record && record.path === target) {
+          worktrees.push(record); // a restart: nothing to create, nothing to fetch
+          continue;
+        }
+        throw new WorktreeError(`${target} already exists and is not a worktree of this task`, repo);
+      }
+
+      const warning = fetchRepo(repo);
+      if (warning) warnings.push(warning);
+      const baseRef = resolveBaseRef(repo);
+
+      let from: string | null = baseRef;
+      if (branchExists(repo, branch)) {
+        if (!record) {
+          throw new WorktreeError(
+            `${repo}: branch "${branch}" already exists and does not belong to this task. Set a ticketKey or title that yields a different branch name.`,
+            repo,
+          );
+        }
+        from = null;
+      }
+
+      addWorktree(repo, target, branch, from);
+      const wt = { repo, path: target, branch };
+      created.push(wt);
+      worktrees.push(wt);
+    }
+  } catch (err) {
+    rollback();
+    throw err;
+  }
+  return { worktrees, warnings };
+}
+
+/** Returns the worktrees that could not be removed; a dirty tree is a report, not a failure. */
+export function removeTaskWorktrees(
+  worktrees: TaskWorktree[],
+): Array<{ worktree: TaskWorktree; reason: string }> {
+  const failed: Array<{ worktree: TaskWorktree; reason: string }> = [];
+  for (const worktree of worktrees) {
+    try {
+      removeWorktree(worktree.repo, worktree.path); // rejects empty records itself
+    } catch (err) {
+      failed.push({ worktree, reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return failed;
 }
