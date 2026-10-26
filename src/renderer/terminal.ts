@@ -48,6 +48,12 @@ class TerminalWrapper {
       // On macOS the Option+drag override is gated behind this option, which
       // xterm defaults to false — without it there is no way to select at all.
       macOptionClickForcesSelection: true,
+      // ...and this one has to come off, or it fights the line above: xterm
+      // reads any Alt gesture shorter than 500ms that selected 0-1 characters
+      // as "move the cursor here" and writes a run of arrow keys to the PTY.
+      // Claude Code treats Up as history recall, so a quick Option+drag that
+      // lands on another row replaces the prompt with an earlier one.
+      altClickMovesCursor: false,
     });
 
     this.fitAddon = new FitAddon.FitAddon();
