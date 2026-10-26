@@ -608,7 +608,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       <span class="group-count">${task.sessionIds.length || ''}</span>
       <button class="task-session-btn" title="New session for this task">+</button>
       <button class="group-rename-btn" title="Rename task">✎</button>
-      <button class="task-delete-btn" title="Delete task (sessions are kept)">&times;</button>
+      <button class="task-delete-btn" title="Delete task (its worktrees are removed, sessions are kept)">&times;</button>
       <button class="task-status-btn" title="${btn.title}">${btn.glyph}</button>
     `;
 
@@ -638,6 +638,10 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
               const head = failures.length === attemptedCount
                 ? `No worktrees were removed. They stay listed on this task, and the branch was kept.`
                 : `Removed ${attemptedCount - failures.length} of ${attemptedCount} worktrees. ${failures.length} could not be removed and ${failures.length === 1 ? 'stays' : 'stay'} listed on this task. The branch was kept.`;
+              // The 24h sentence is load-bearing, not politeness: a done task leaves the sidebar
+              // after DONE_VISIBILITY_MS, and with it the only record of the worktree that
+              // survived. Saying so here is the whole mitigation: there is no other way back
+              // to it from the UI, only `git worktree list` in the repo.
               const remedy = 'To retry: commit or stash the changes, then reopen the task with \u21A9 and mark it done again. ' +
                 'A done task disappears from the list after 24 hours, so do this soon.';
               showNotice(`${head}\n${kept}\n\n${remedy}`, 'warn', 0);
@@ -660,9 +664,48 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     (header.querySelector('.task-delete-btn') as HTMLElement).addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
-      removeTask(task.id);
-      renderSidebar();
-      scheduleSave();
+      // Same state-based guard as the status button: deleting mid-creation would write
+      // task.worktrees onto an object no longer in appState and persist a state with no task.
+      if (taskOpsInFlight.has(task.id)) return;
+      const count = task.worktrees?.length ?? 0;
+      if (count === 0) {
+        removeTask(task.id);
+        renderSidebar();
+        scheduleSave();
+        return;
+      }
+      // Deleting the task deletes the only record of these worktrees, so they come out first —
+      // otherwise the directories and their registrations in each repo's .git/worktrees/ are
+      // orphaned with nothing left pointing at them.
+      const plural = count === 1 ? '' : 's';
+      if (!window.confirm(
+        `Delete "${task.title}" and remove its ${count} worktree${plural}?\n\n` +
+        'The branch is kept, and so are the sessions. Worktrees with uncommitted changes are ' +
+        'not removed, and the task is kept if any of them survive.',
+      )) return;
+      taskOpsInFlight.add(task.id);
+      void (async () => {
+        try {
+          const failures = await removeTaskWorktreesFor(task);
+          if (failures.length === 0) {
+            removeTask(task.id);
+            showNotice(`Deleted "${task.title}" and removed ${count} worktree${plural}. The branch was kept.`, 'info', 6000);
+          } else {
+            // The task stays: it is the only record of what survived.
+            const kept = failures.map(f => `${f.worktree.repo || '(unknown repo)'}: ${f.reason}`).join('\n\n');
+            showNotice(
+              `"${task.title}" was NOT deleted: ${failures.length} of ${count} worktree${plural} could not be removed, ` +
+              'and the task is the only record of them.\n' + kept +
+              '\n\nCommit or stash the changes, then delete the task again.',
+              'warn', 0,
+            );
+          }
+          renderSidebar();
+          scheduleSave();
+        } finally {
+          taskOpsInFlight.delete(task.id);
+        }
+      })();
     });
 
     (header.querySelector('.task-session-btn') as HTMLElement).addEventListener('click', async (e: MouseEvent) => {
@@ -675,8 +718,22 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       try {
       let session: SessionInfo | null;
       if (!task.repos?.length) {
+        hideNotice(); // a previous task's failure must not sit beside a session that just opened
         session = await window.api.createSession();
       } else {
+        // The one collision the spec worries about: two tasks whose titles slugify to the same
+        // branch. It is decidable from the task list, so it is decided here, before any git
+        // runs, and it is the reason worktree.ts can treat an existing branch as this task's.
+        const clash = otherTaskWithSameBranch(task);
+        if (clash) {
+          showNotice(
+            `"${task.title}" and "${clash.title}" both want the branch "${TaskLogic.taskBranchName(task)}". ` +
+            'No worktrees were created and no session was started. Set a ticketKey on one of them, ' +
+            'or change its title, so the two branch names differ.',
+            'error', 0,
+          );
+          return;
+        }
         showNotice('Creating worktrees\u2026 this can take a few seconds', 'info', 0);
         // The git calls block the main process, so let the notice paint before they start.
         await new Promise<void>(r => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -688,14 +745,21 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         }
         if (!result.ok) {
           // No session, and task.worktrees is untouched. Rollback removes what this attempt
-          // created, but a branch git created before failing can survive it.
+          // created; a branch git created before failing survives, and is simply reused by the
+          // next attempt — so there is nothing here for the user to delete by hand.
           showNotice(
             `Could not create worktrees. No session was started.\n${result.error}` +
             (result.error.includes('could not clean up:')
-              ? '\nAnything left behind is named above; a leftover branch can be removed with git branch -D.'
+              ? '\nA worktree left behind is named above. It is not recorded on the task, so + will keep ' +
+                'refusing that path: commit or stash its changes and run git worktree remove on it.'
               : ''),
             'error', 0,
           );
+          return;
+        }
+        if (result.worktrees.length === 0) {
+          // Only reachable if the repo list emptied between the check above and the call.
+          showNotice('This task has no repositories, so there was nowhere to create a worktree.', 'error', 0);
           return;
         }
         // The task root is the parent of a returned worktree, never rebuilt: directory names

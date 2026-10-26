@@ -109,6 +109,22 @@ function attachSessionToTask(sessionId: string, taskId: string): void {
 }
 
 /**
+ * The other task, if any, whose title and ticket key yield the same branch name as this one's.
+ * That is the whole of the spec's collision worry — two titles slugifying alike — and it is
+ * answerable from the task list alone, so it runs before any git does. The git layer therefore
+ * treats an existing branch as this task's to reuse: with no other task claiming the name, a
+ * branch already bearing it is either one of this task's own earlier attempts or a leftover
+ * from one that failed part-way, and both want reusing rather than a dead end.
+ */
+function otherTaskWithSameBranch(task: Task): Task | undefined {
+  const branch = TaskLogic.taskBranchName(task);
+  for (const other of appState.tasks.values()) {
+    if (other.id !== task.id && TaskLogic.taskBranchName(other) === branch) return other;
+  }
+  return undefined;
+}
+
+/**
  * Create the task's worktrees on its branch. The branch comes from taskBranchName, which
  * sanitises the stored ticket key; task.ticketKey must never be read directly for this.
  */
