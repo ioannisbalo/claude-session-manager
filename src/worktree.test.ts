@@ -77,7 +77,7 @@ describe('worktree primitives', () => {
     const repo = makeRepo('e');
     const wt = path.join(tmp, 'wt-e');
     addWorktree(repo, wt, 'feature-w', resolveBaseRef(repo));
-    removeWorktree(wt);
+    removeWorktree(repo, wt);
     expect(fs.existsSync(wt)).toBe(false);
   });
 
@@ -86,8 +86,26 @@ describe('worktree primitives', () => {
     const wt = path.join(tmp, 'wt-f');
     addWorktree(repo, wt, 'feature-z', resolveBaseRef(repo));
     fs.writeFileSync(path.join(wt, 'dirty.txt'), 'uncommitted');
-    expect(() => removeWorktree(wt)).toThrow(WorktreeError);
+    expect(() => removeWorktree(repo, wt)).toThrow(WorktreeError);
     expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('removes a worktree whose directory was deleted by hand, and the path is reusable', () => {
+    const repo = makeRepo('m');
+    const wt = path.join(tmp, 'wt-m');
+    addWorktree(repo, wt, 'feature-m', resolveBaseRef(repo));
+    fs.rmSync(wt, { recursive: true, force: true });
+    removeWorktree(repo, wt);
+    const list = execFileSync('git', ['worktree', 'list'], { cwd: repo, encoding: 'utf8' });
+    expect(list).not.toContain(wt);
+    addWorktree(repo, wt, 'feature-m2', resolveBaseRef(repo));
+    expect(fs.existsSync(path.join(wt, '.git'))).toBe(true);
+  });
+
+  it('rejects an empty worktree record', () => {
+    const repo = makeRepo('n');
+    expect(() => removeWorktree(repo, '')).toThrow(WorktreeError);
+    expect(() => removeWorktree('', '')).toThrow(WorktreeError);
   });
 
   it('reports a path that is not a git repository', () => {

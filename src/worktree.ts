@@ -1,5 +1,6 @@
 // Main-process only: never import this from src/renderer/ or src/app-state-logic.ts.
 import { execFileSync } from 'child_process';
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -71,12 +72,26 @@ export function addWorktree(repoPath: string, worktreePath: string, branch: stri
   }
 }
 
-/** Never forces: git refuses a worktree with uncommitted changes, and that message is surfaced. */
-export function removeWorktree(worktreePath: string): void {
+/**
+ * Never forces: git refuses a worktree with uncommitted changes, and that message is surfaced.
+ * Runs from the repo, which exists even when the worktree directory was deleted by hand;
+ * in that case the stale registration is pruned instead.
+ */
+export function removeWorktree(repoPath: string, worktreePath: string): void {
+  if (!repoPath || !worktreePath) {
+    throw new WorktreeError(
+      `Invalid worktree record (repo: "${repoPath}", path: "${worktreePath}")`,
+      repoPath,
+    );
+  }
   try {
-    git(worktreePath, ['worktree', 'remove', worktreePath]);
+    if (!fs.existsSync(worktreePath)) {
+      git(repoPath, ['worktree', 'prune']);
+      return;
+    }
+    git(repoPath, ['worktree', 'remove', worktreePath]);
   } catch (err) {
-    throw new WorktreeError(gitMessage(err), worktreePath);
+    throw new WorktreeError(gitMessage(err), repoPath);
   }
 }
 
