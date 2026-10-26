@@ -450,6 +450,11 @@ describe('app-state-logic', () => {
               { repo: '/r', path: '/w', branch: 'b' },
               { repo: '/r', path: 42, branch: 'b' },
               { repo: '/r', path: '/w' },
+              // Empty strings are as unusable as a missing field: such a record can never be
+              // removed, so keeping it would make the task permanently un-completable.
+              { repo: '', path: '/w', branch: 'b' },
+              { repo: '/r', path: '', branch: 'b' },
+              { repo: '/r', path: '/w', branch: '' },
               'nonsense',
               null,
             ],

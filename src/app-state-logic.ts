@@ -392,9 +392,14 @@ function isTaskType(value: unknown): value is TaskType {
   return typeof value === 'string' && TASK_TYPES.includes(value);
 }
 
+/**
+ * All three fields must be non-empty: a record missing any of them can never be removed, and
+ * an unremovable record makes the task permanently un-completable. Dropping it is the recovery.
+ */
 function toWorktree(raw: Record<string, unknown>): TaskWorktree | null {
   const { repo, path, branch } = raw;
   if (typeof repo !== 'string' || typeof path !== 'string' || typeof branch !== 'string') return null;
+  if (repo === '' || path === '' || branch === '') return null;
   return { repo, path, branch };
 }
 

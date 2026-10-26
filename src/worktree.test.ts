@@ -49,6 +49,22 @@ function makeRepo(name: string): string {
   return clone;
 }
 
+/**
+ * The failure the rollback tests use to make one repo of several fail *inside* the loop, after an
+ * earlier repo already got its worktree: no origin, so resolveBaseRef has nothing to branch from.
+ * An existing branch no longer does it — that is reuse now — a non-repo fails in the pre-pass
+ * before anything is created, and merely unsetting origin/HEAD does not survive the fetch (git
+ * 2.54 restores it), which is also why these tests drop the remote rather than the symbolic ref.
+ */
+function breakBaseRef(repo: string): void {
+  execFileSync('git', ['remote', 'remove', 'origin'], { cwd: repo });
+}
+
+/** Undoes breakBaseRef; createTaskWorktrees' own fetch restores origin/HEAD from there. */
+function restoreBaseRef(repo: string, originName: string): void {
+  execFileSync('git', ['remote', 'add', 'origin', path.join(tmp, originName)], { cwd: repo });
+}
+
 describe('worktree primitives', () => {
   it('resolves the base ref from origin/HEAD', () => {
     expect(resolveBaseRef(makeRepo('a'))).toMatch(/^origin\/(master|main)$/);
@@ -187,8 +203,9 @@ describe('task worktrees', () => {
       .toThrow(WorktreeError);
   });
 
-  // Review Focus #2
-  it('removes what it made and throws when one repo fails', () => {
+  // Review Focus #2 — validation only: the pre-pass throws before anything is created,
+  // so this is not rollback coverage. Rollback has its own tests below.
+  it('creates nothing when one of the repos is not a git repository', () => {
     const good = makeRepo('g');
     const bad = path.join(tmp, 'not-a-repo');
     fs.mkdirSync(bad, { recursive: true });
@@ -200,7 +217,7 @@ describe('task worktrees', () => {
   it('rolls back worktrees made in this attempt when a later repo fails mid-way', () => {
     const good = makeRepo('first');
     const bad = makeRepo('second');
-    execFileSync('git', ['branch', 'clash'], { cwd: bad });
+    breakBaseRef(bad);
     const err = (() => {
       try {
         createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-9', branch: 'clash', existing: [] });
@@ -216,7 +233,7 @@ describe('task worktrees', () => {
     const kept = makeRepo('kept');
     const bad = makeRepo('bad');
     const first = createTaskWorktrees({ repos: [kept], root: tmp, taskId: 'task-10', branch: 'keep', existing: [] }).worktrees;
-    execFileSync('git', ['branch', 'keep'], { cwd: bad });
+    breakBaseRef(bad);
     expect(() => createTaskWorktrees({ repos: [kept, bad], root: tmp, taskId: 'task-10', branch: 'keep', existing: first }))
       .toThrow(WorktreeError);
     expect(fs.existsSync(first[0].path)).toBe(true);
@@ -284,7 +301,7 @@ describe('task worktrees', () => {
   it('names a worktree it could not clean up on rollback, keeping the original error first', () => {
     const good = makeRepo('lg');
     const bad = makeRepo('lb');
-    execFileSync('git', ['branch', 'leftover'], { cwd: bad });
+    breakBaseRef(bad);
     const hook = path.join(good, '.git', 'hooks', 'post-checkout');
     fs.writeFileSync(hook, '#!/bin/sh\necho x > build-output.txt\n');
     fs.chmodSync(hook, 0o755);
@@ -294,7 +311,7 @@ describe('task worktrees', () => {
     } catch (e) { message = (e as Error).message; }
     const leftoverPath = path.join(tmp, 'task-21-leftover', 'lg');
     expect(fs.existsSync(leftoverPath)).toBe(true);
-    expect(message.startsWith(`${bad}: branch "leftover" already exists`)).toBe(true);
+    expect(message.startsWith(`${bad}: origin/HEAD is not set`)).toBe(true);
     expect(message).toContain(`could not clean up: ${leftoverPath}`);
   });
 
@@ -316,12 +333,11 @@ describe('task worktrees', () => {
   it('deletes the branches it created on rollback, so a retry succeeds', () => {
     const good = makeRepo('rg');
     const bad = makeRepo('rb');
-    execFileSync('git', ['branch', 'retry'], { cwd: bad });
+    breakBaseRef(bad);
     expect(() => createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-15', branch: 'retry', existing: [] }))
       .toThrow(WorktreeError);
     expect(branchExists(good, 'retry')).toBe(false);
-    expect(branchExists(bad, 'retry')).toBe(true); // not ours: untouched
-    execFileSync('git', ['branch', '-D', 'retry'], { cwd: bad }); // the user fixes the failing repo
+    restoreBaseRef(bad, 'rb-origin'); // the user fixes the failing repo
     const { worktrees } = createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-15', branch: 'retry', existing: [] });
     expect(worktrees).toHaveLength(2);
   });
@@ -331,11 +347,11 @@ describe('task worktrees', () => {
     const bad = makeRepo('fb');
     git(good, 'checkout', '-b', 'BLOC-9999-wip'); // HEAD is a feature branch, as in many real clones
     git(path.join(tmp, 'fg-origin'), 'commit', '--allow-empty', '-m', 'upstream'); // origin moved on; the fetch brings it in
-    execFileSync('git', ['branch', 'feat'], { cwd: bad });
+    breakBaseRef(bad);
     expect(() => createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-17', branch: 'feat', existing: [] }))
       .toThrow(WorktreeError);
     expect(branchExists(good, 'feat')).toBe(false);
-    execFileSync('git', ['branch', '-D', 'feat'], { cwd: bad });
+    restoreBaseRef(bad, 'fb-origin');
     expect(createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-17', branch: 'feat', existing: [] }).worktrees)
       .toHaveLength(2);
   });
@@ -343,7 +359,7 @@ describe('task worktrees', () => {
   it('keeps a created branch that has gained a commit before rollback', () => {
     const good = makeRepo('cg');
     const bad = makeRepo('cb');
-    execFileSync('git', ['branch', 'work'], { cwd: bad });
+    breakBaseRef(bad);
     // A post-checkout hook commits inside the new worktree, standing in for work done mid-attempt.
     const hook = path.join(good, '.git', 'hooks', 'post-checkout');
     fs.writeFileSync(hook, '#!/bin/sh\ngit -c user.email=t@e.com -c user.name=T -c commit.gpgsign=false commit --allow-empty -q -m work\n');
@@ -377,12 +393,83 @@ describe('task worktrees', () => {
     expect(fs.existsSync(second[0].path)).toBe(true);
   });
 
-  // Review Focus #1
-  it('refuses a branch that exists but is not this task\'s', () => {
+  // Review Focus #1 — a branch with no record is reused, not refused. Two tasks wanting one
+  // branch name is checked against the task list in the renderer, before any git runs; down
+  // here, an unrecorded branch is this task's own, left by a completed task (cleanup clears
+  // `worktrees`) or by an attempt that failed after `worktree add -b` had made the branch.
+  it('reuses a branch left behind by a completed task, keeping its commits', () => {
     const repo = makeRepo('h');
-    execFileSync('git', ['branch', 'taken'], { cwd: repo });
-    expect(() => createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-4', branch: 'taken', existing: [] }))
-      .toThrow(/ticketKey/);
+    const first = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-4', branch: 'taken', existing: [] }).worktrees;
+    git(first[0].path, 'commit', '--allow-empty', '-m', 'unpushed work');
+    const tip = execFileSync('git', ['rev-parse', 'taken'], { cwd: repo, encoding: 'utf8' }).trim();
+    expect(removeTaskWorktrees(first)).toHaveLength(0); // done: the task's records are cleared
+
+    // Pressing + again: nothing is recorded any more, and the branch must not be a dead end.
+    const again = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-4', branch: 'taken', existing: [] }).worktrees;
+    expect(again[0].path).toBe(first[0].path);
+    expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: again[0].path, encoding: 'utf8' }).trim()).toBe(tip);
+  });
+
+  it('reuses the branch in a repo whose record a partial cleanup already dropped', () => {
+    const a = makeRepo('wa');
+    const b = makeRepo('wb');
+    const made = createTaskWorktrees({ repos: [a, b], root: tmp, taskId: 'task-25', branch: 'partial', existing: [] }).worktrees;
+    // b refuses removal (uncommitted changes) while a comes out cleanly, so the task is left
+    // recording only b — exactly the state the renderer writes back.
+    fs.writeFileSync(path.join(made[1].path, 'dirty.txt'), 'x');
+    const failed = removeTaskWorktrees(made);
+    expect(failed).toHaveLength(1);
+    const stillRecorded = made.filter(w => failed.some(f => f.worktree === w));
+
+    const again = createTaskWorktrees({ repos: [a, b], root: tmp, taskId: 'task-25', branch: 'partial', existing: stillRecorded }).worktrees;
+    expect(again).toHaveLength(2);
+    expect(again.every(w => fs.existsSync(w.path))).toBe(true);
+  });
+
+  it('reattaches to a recorded branch even when origin/HEAD is unset', () => {
+    const repo = makeRepo('headless');
+    const first = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-26', branch: 'reattach', existing: [] }).worktrees;
+    expect(removeTaskWorktrees(first)).toHaveLength(0);
+    breakBaseRef(repo); // no base is needed to reattach, so this must not block the task
+    const again = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-26', branch: 'reattach', existing: first }).worktrees;
+    expect(again[0].path).toBe(first[0].path);
+    expect(fs.existsSync(path.join(again[0].path, '.git'))).toBe(true);
+  });
+
+  it('recreates a worktree whose directory was deleted by hand', () => {
+    const repo = makeRepo('handdeleted');
+    const first = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-27', branch: 'gone', existing: [] }).worktrees;
+    // Finder, or clearing ~/.claude-session-manager: the directory goes, the registration stays.
+    fs.rmSync(first[0].path, { recursive: true, force: true });
+    const again = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-27', branch: 'gone', existing: first }).worktrees;
+    expect(again[0].path).toBe(first[0].path);
+    expect(fs.existsSync(path.join(again[0].path, '.git'))).toBe(true);
+  });
+
+  it('keeps using the recorded directory when a new repo renames the computed one', () => {
+    const a = makeRepo('api');
+    const b = path.join(tmp, 'elsewhere2', 'api'); // a different repo with the same basename
+    fs.mkdirSync(path.dirname(b), { recursive: true });
+    execFileSync('git', ['clone', a, b], { stdio: 'pipe' });
+
+    const first = createTaskWorktrees({ repos: [a], root: tmp, taskId: 'task-28', branch: 'grow', existing: [] }).worktrees;
+    expect(path.basename(first[0].path)).toBe('api'); // unique while it is the only repo
+    // Adding b disambiguates both to <parent>-api, so the computed path for a is no longer the
+    // one it was created at. The record must win, or git refuses a second worktree on 'grow'.
+    const second = createTaskWorktrees({ repos: [a, b], root: tmp, taskId: 'task-28', branch: 'grow', existing: first }).worktrees;
+    expect(second).toHaveLength(2);
+    expect(second[0].path).toBe(first[0].path);
+    expect(second.every(w => fs.existsSync(w.path))).toBe(true);
+  });
+
+  it('names the repository when it is gone, rather than reporting ENOENT', () => {
+    const repo = makeRepo('vanishing');
+    const { worktrees } = createTaskWorktrees({ repos: [repo], root: tmp, taskId: 'task-29', branch: 'mv', existing: [] });
+    fs.rmSync(repo, { recursive: true, force: true });
+    const failed = removeTaskWorktrees(worktrees);
+    expect(failed).toHaveLength(1);
+    expect(failed[0].reason).toContain(repo);
+    expect(failed[0].reason).not.toMatch(/ENOENT/);
   });
 
   it('reports a dirty worktree instead of throwing on removal', () => {

@@ -89,12 +89,19 @@ export function addWorktree(repoPath: string, worktreePath: string, branch: stri
 /**
  * Never forces: git refuses a worktree with uncommitted changes, and that message is surfaced.
  * Runs from the repo, which exists even when the worktree directory was deleted by hand;
- * in that case the stale registration is pruned instead.
+ * in that case the stale registration is pruned instead. A repo that is itself gone is
+ * reported by name, because every git call from it would otherwise be a bare ENOENT.
  */
 export function removeWorktree(repoPath: string, worktreePath: string): void {
   if (!repoPath || !worktreePath) {
     throw new WorktreeError(
       `Invalid worktree record (repo: "${repoPath}", path: "${worktreePath}")`,
+      repoPath,
+    );
+  }
+  if (!fs.existsSync(repoPath)) {
+    throw new WorktreeError(
+      `${repoPath}: the repository is gone (moved or deleted), so its worktree at ${worktreePath} cannot be removed from it. Restore the repository, or delete ${worktreePath} by hand.`,
       repoPath,
     );
   }
@@ -176,8 +183,9 @@ function validateRepo(repoPath: string): void {
 
 /**
  * All-or-nothing: either every repo gets a worktree on `branch`, or the ones created in this
- * call are removed and a WorktreeError is thrown. Worktrees in `existing` are never removed here,
- * and a branch is deleted only for worktrees this call created on a new branch whose tip still equals its base.
+ * call are removed and a WorktreeError is thrown. A worktree in `existing` is never removed here —
+ * only its registration, and only when its directory is already gone — and a branch is deleted
+ * only for worktrees this call created on a new branch whose tip still equals its base.
  */
 export function createTaskWorktrees(opts: {
   repos: string[];
@@ -231,31 +239,40 @@ export function createTaskWorktrees(opts: {
 
   try {
     for (const repo of repos) {
-      const target = targets.get(repo)!;
       const record = existing.find(w => w.repo === repo && w.branch === branch);
+      // The recorded path wins over the computed one: directory names are disambiguated from
+      // the *current* repo list, so adding a repo that shares a basename renames the directory
+      // an earlier call already created. Recomputing would ignore the record and ask git for a
+      // second worktree on the same branch, which it refuses forever.
+      const target = record?.path ?? targets.get(repo)!;
 
       if (fs.existsSync(target)) {
-        if (record && record.path === target) {
+        if (record) {
           worktrees.push(record); // a restart: nothing to create, nothing to fetch
           continue;
         }
         throw new WorktreeError(`${target} already exists and is not a worktree of this task`, repo);
       }
 
+      // The directory is gone but git may still have it registered — deleting it in Finder does
+      // not deregister it, and `worktree add` then refuses the path. removeWorktree prunes it.
+      if (record) {
+        try {
+          removeWorktree(repo, record.path);
+        } catch { /* nothing registered, or nothing to prune: the add below is the real test */ }
+      }
+
       const warning = fetchRepo(repo);
       if (warning) warnings.push(warning);
-      const baseRef = resolveBaseRef(repo);
 
-      let from: string | null = baseRef;
-      if (branchExists(repo, branch)) {
-        if (!record) {
-          throw new WorktreeError(
-            `${repo}: branch "${branch}" already exists and does not belong to this task. If another task owns it, set a ticketKey or title that yields a different branch name. If it is left over from a failed attempt, delete it with \`git branch -D ${branch}\` and try again.`,
-            repo,
-          );
-        }
-        from = null;
-      }
+      // Reuse when the branch is already there, whether or not this task has a record of it.
+      // Task-level collision (two titles yielding one branch name) is the renderer's check,
+      // made against the task list before any git runs; here an existing branch is either this
+      // task reattaching, or a branch git created just before a previous attempt failed. If it
+      // is checked out in another worktree of this repo, `worktree add` refuses and says where.
+      // resolveBaseRef is only consulted when a branch actually has to be created: it throws on
+      // an unset origin/HEAD, which must not block a task that is merely reattaching.
+      const from: string | null = branchExists(repo, branch) ? null : resolveBaseRef(repo);
 
       addWorktree(repo, target, branch, from);
       const wt = { repo, path: target, branch };
