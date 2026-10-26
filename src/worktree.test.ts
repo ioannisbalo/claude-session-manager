@@ -270,8 +270,8 @@ describe('task worktrees', () => {
   it('deletes the created branch on rollback even when the clone is on a feature branch', () => {
     const good = makeRepo('fg');
     const bad = makeRepo('fb');
-    git(good, 'checkout', '-b', 'BLOC-9999-wip'); // HEAD is not origin/HEAD, as in many real clones
-    git(good, 'commit', '--allow-empty', '-m', 'wip'); // and has commits the base lacks
+    git(good, 'checkout', '-b', 'BLOC-9999-wip'); // HEAD is a feature branch, as in many real clones
+    git(path.join(tmp, 'fg-origin'), 'commit', '--allow-empty', '-m', 'upstream'); // origin moved on; the fetch brings it in
     execFileSync('git', ['branch', 'feat'], { cwd: bad });
     expect(() => createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-17', branch: 'feat', existing: [] }))
       .toThrow(WorktreeError);
