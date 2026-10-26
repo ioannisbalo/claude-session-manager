@@ -120,16 +120,39 @@ export function repoWorktreePath(
   return path.join(root, `${taskId}-${branch}`, dirName);
 }
 
-/** Basename when unique within the task; parent-prefixed ("blockchain-api") when repos share one. */
+/**
+ * Basename when unique within the task. Repos sharing a basename get as many parent directory
+ * names as it takes ("blockchain-api", then "dev-bitpanda-api") for every name to be distinct;
+ * a numeric suffix is the final fallback so this always terminates. Callers must have rejected
+ * the same repo listed twice first, since that can never be told apart.
+ */
 function worktreeDirNames(repos: string[]): Map<string, string> {
   const counts = new Map<string, number>();
   for (const r of repos) counts.set(path.basename(r), (counts.get(path.basename(r)) ?? 0) + 1);
-  const names = new Map<string, string>();
-  for (const r of repos) {
+  const nameAt = (r: string, levels: number): string => {
     const base = path.basename(r);
-    names.set(r, counts.get(base)! > 1 ? `${path.basename(path.dirname(path.resolve(r)))}-${base}` : base);
+    if (counts.get(base)! <= 1) return base;
+    const parents = path.dirname(path.resolve(r)).split(path.sep).filter(Boolean);
+    return [...parents.slice(-levels), base].join('-');
+  };
+  for (let levels = 1; levels <= 16; levels++) {
+    const names = new Map(repos.map(r => [r, nameAt(r, levels)] as const));
+    if (new Set(names.values()).size === repos.length) return names;
+  }
+  const names = new Map<string, string>();
+  const used = new Set<string>();
+  for (const r of repos) {
+    let name = nameAt(r, 16);
+    for (let n = 2; used.has(name); n++) name = `${nameAt(r, 16)}-${n}`;
+    used.add(name);
+    names.set(r, name);
   }
   return names;
+}
+
+/** rmdir that only ever succeeds on an empty directory. */
+function removeIfEmpty(dir: string): void {
+  try { fs.rmdirSync(dir); } catch { /* not empty, or already gone */ }
 }
 
 /** The repository's top-level directory, or null when repoPath is not inside one. */
@@ -166,29 +189,31 @@ export function createTaskWorktrees(opts: {
   const { repos, root, taskId, branch, existing } = opts;
 
   // Everything that needs no network happens before any repo is touched.
-  const dirNames = worktreeDirNames(repos);
-  const targets = new Map<string, string>();
-  repos.forEach((repo, i) => {
-    validateRepo(repo);
-    const target = repoWorktreePath(root, taskId, branch, repo, dirNames.get(repo));
-    // Still colliding after disambiguation means the same repo is listed twice.
-    const dup = repos.slice(0, i).find(o => targets.get(o) === target);
-    if (dup !== undefined) {
-      throw new WorktreeError(`${repo} is listed more than once (also as ${dup})`, repo);
+  repos.forEach(validateRepo);
+  const real = repos.map(r => fs.realpathSync(r));
+  real.forEach((rp, i) => {
+    const first = real.indexOf(rp);
+    if (first !== i) {
+      throw new WorktreeError(`${repos[i]} is listed more than once (also as ${repos[first]})`, repos[i]);
     }
-    targets.set(repo, target);
   });
+  const dirNames = worktreeDirNames(repos);
+  const targets = new Map(repos.map(r => [r, repoWorktreePath(root, taskId, branch, r, dirNames.get(r))] as const));
 
   const worktrees: TaskWorktree[] = [];
   const created: Array<TaskWorktree & { baseRef: string | null }> = [];
   const warnings: string[] = [];
 
-  const rollback = () => {
+  /** Never throws; returns what it could not clean up so the caller can say so. */
+  const rollback = (): string[] => {
+    const leftovers: string[] = [];
     for (const wt of created.reverse()) {
       try {
         removeWorktree(wt.repo, wt.path);
-        fs.rmdirSync(path.dirname(wt.path)); // only succeeds when empty
-      } catch { /* best effort: the original error is the one to report */ }
+      } catch (err) {
+        leftovers.push(`${wt.path}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      removeIfEmpty(path.dirname(wt.path));
       // Only a branch this attempt created, and only when its tip is still exactly its base:
       // then it holds nothing and -D loses nothing. (-d compares against the checked-out HEAD,
       // which is the wrong reference.) Anything else, or any doubt, leaves the branch.
@@ -201,6 +226,7 @@ export function createTaskWorktrees(opts: {
         } catch { /* leave it */ }
       }
     }
+    return leftovers;
   };
 
   try {
@@ -237,7 +263,10 @@ export function createTaskWorktrees(opts: {
       worktrees.push(wt);
     }
   } catch (err) {
-    rollback();
+    const leftovers = rollback();
+    if (leftovers.length > 0 && err instanceof Error) {
+      err.message += `; could not clean up: ${leftovers.join('; ')}`;
+    }
     throw err;
   }
   return { worktrees, warnings };
@@ -254,6 +283,7 @@ export function removeTaskWorktrees(
     } catch (err) {
       failed.push({ worktree, reason: err instanceof Error ? err.message : String(err) });
     }
+    if (worktree.path) removeIfEmpty(path.dirname(worktree.path)); // the task directory, once empty
   }
   return failed;
 }

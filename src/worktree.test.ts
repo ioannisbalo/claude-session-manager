@@ -247,12 +247,71 @@ describe('task worktrees', () => {
     expect(worktrees.every(w => fs.existsSync(w.path))).toBe(true);
   });
 
-  it('rejects the same repo listed twice', () => {
+  it('keeps disambiguating until distinct repos get distinct directories', () => {
+    const a = makeRepo('src-a');
+    const mk = (parent: string) => {
+      const p = path.join(tmp, parent, 'bitpanda', 'api');
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      execFileSync('git', ['clone', a, p], { stdio: 'pipe' });
+      return p;
+    };
+    const r1 = mk('dev');
+    const r2 = mk('src');
+    const { worktrees } = createTaskWorktrees({ repos: [r1, r2], root: tmp, taskId: 'task-19', branch: 'n', existing: [] });
+    expect(worktrees[0].path).not.toBe(worktrees[1].path);
+    expect(worktrees.every(w => fs.existsSync(w.path))).toBe(true);
+  });
+
+  it('does not mistake a prefixed name for a plain repo as a duplicate', () => {
+    const base = makeRepo('src-b');
+    const clone = (p: string) => { fs.mkdirSync(path.dirname(p), { recursive: true }); execFileSync('git', ['clone', base, p], { stdio: 'pipe' }); return p; };
+    const repos = [clone(path.join(tmp, 'x', 'blockchain', 'api')), clone(path.join(tmp, 'y', 'other', 'api')), clone(path.join(tmp, 'z', 'blockchain-api'))];
+    const { worktrees } = createTaskWorktrees({ repos, root: tmp, taskId: 'task-20', branch: 'p', existing: [] });
+    expect(new Set(worktrees.map(w => w.path)).size).toBe(3);
+  });
+
+  it('rejects the same repo listed twice, including through a symlink', () => {
     const a = makeRepo('twice');
-    expect(() => createTaskWorktrees({ repos: [a, a], root: tmp, taskId: 'task-14', branch: 't', existing: [] }))
-      .toThrow(WorktreeError);
+    const link = path.join(tmp, 'link-to-twice');
+    fs.symlinkSync(a, link);
+    for (const repos of [[a, a], [a, link]]) {
+      expect(() => createTaskWorktrees({ repos, root: tmp, taskId: 'task-14', branch: 't', existing: [] }))
+        .toThrow(/listed more than once/);
+    }
     expect(fs.existsSync(path.join(tmp, 'task-14-t'))).toBe(false);
   });
+
+  it('names a worktree it could not clean up on rollback, keeping the original error first', () => {
+    const good = makeRepo('lg');
+    const bad = makeRepo('lb');
+    execFileSync('git', ['branch', 'leftover'], { cwd: bad });
+    const hook = path.join(good, '.git', 'hooks', 'post-checkout');
+    fs.writeFileSync(hook, '#!/bin/sh\necho x > build-output.txt\n');
+    fs.chmodSync(hook, 0o755);
+    let message = '';
+    try {
+      createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-21', branch: 'leftover', existing: [] });
+    } catch (e) { message = (e as Error).message; }
+    const leftoverPath = path.join(tmp, 'task-21-leftover', 'lg');
+    expect(fs.existsSync(leftoverPath)).toBe(true);
+    expect(message.startsWith(`${bad}: branch "leftover" already exists`)).toBe(true);
+    expect(message).toContain(`could not clean up: ${leftoverPath}`);
+  });
+
+  it('removes the task directory once empty, but not while a worktree survives', () => {
+    const r1 = makeRepo('pa');
+    const r2 = makeRepo('pb');
+    const clean = createTaskWorktrees({ repos: [r1], root: tmp, taskId: 'task-22', branch: 'c', existing: [] }).worktrees;
+    expect(removeTaskWorktrees(clean)).toHaveLength(0);
+    expect(fs.existsSync(path.join(tmp, 'task-22-c'))).toBe(false);
+
+    const both = createTaskWorktrees({ repos: [r1, r2], root: tmp, taskId: 'task-23', branch: 'd', existing: [] }).worktrees;
+    fs.writeFileSync(path.join(both[1].path, 'dirty.txt'), 'x');
+    expect(removeTaskWorktrees(both)).toHaveLength(1);
+    expect(fs.existsSync(path.join(tmp, 'task-23-d'))).toBe(true);
+    expect(fs.existsSync(both[1].path)).toBe(true);
+  });
+
 
   it('deletes the branches it created on rollback, so a retry succeeds', () => {
     const good = makeRepo('rg');
