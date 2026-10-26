@@ -616,6 +616,28 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     (header.querySelector('.task-status-btn') as HTMLElement).addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
+      // Only the transition to done touches worktrees; every other advance is unchanged.
+      if (task.status === 'doing' && task.worktrees?.length) {
+        const btnEl = e.currentTarget as HTMLButtonElement;
+        btnEl.disabled = true; // a second click would race the first removal
+        void (async () => {
+          const removedCount = task.worktrees!.length;
+          const failures = await removeTaskWorktreesFor(task);
+          advanceTaskStatus(task);
+          renderSidebar();
+          scheduleSave();
+          if (failures.length === 0) {
+            showNotice(`Removed ${removedCount} worktree${removedCount === 1 ? '' : 's'}. Branches were kept.`, 'info', 6000);
+          } else {
+            const kept = failures.map(f => `${f.worktree.repo || '(unknown repo)'}: ${f.reason}`).join('\n\n');
+            const head = failures.length === removedCount
+              ? `No worktrees were removed. They stay listed on this task, and the branch was kept.`
+              : `Removed ${removedCount - failures.length} of ${removedCount} worktrees. ${failures.length} could not be removed and stay listed on this task. Branches were kept.`;
+            showNotice(`${head}\n${kept}`, 'warn', 0);
+          }
+        })();
+        return;
+      }
       advanceTaskStatus(task);
       renderSidebar();
       scheduleSave();

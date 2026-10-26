@@ -116,6 +116,30 @@ function createTaskWorktreesFor(task: Task): Promise<WorktreeResult> {
   return window.api.createWorktrees(task.id, TaskLogic.taskBranchName(task), task.repos ?? [], task.worktrees ?? []);
 }
 
+/**
+ * Remove a task's worktrees (never forced, never deleting the branch). Clears from
+ * task.worktrees only the ones that were removed; the failures stay recorded so a later
+ * cleanup can still find them. Returns the failures for display.
+ */
+async function removeTaskWorktreesFor(task: Task): Promise<WorktreeRemovalFailure[]> {
+  const attempted = task.worktrees ?? [];
+  if (attempted.length === 0) return [];
+  let failures: WorktreeRemovalFailure[];
+  try {
+    failures = await window.api.removeWorktrees(attempted);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    failures = attempted.map(worktree => ({ worktree, reason }));
+  }
+  const same = (a: TaskWorktree, b: TaskWorktree) => a.repo === b.repo && a.path === b.path && a.branch === b.branch;
+  const survivors = attempted.filter(w => failures.some(f => same(f.worktree, w)));
+  // Anything added while the call was in flight is not in `attempted`; keep it too.
+  const added = (task.worktrees ?? []).filter(w => !attempted.some(a => same(a, w)));
+  task.worktrees = [...survivors, ...added];
+  if (task.worktrees.length === 0) delete task.worktrees;
+  return failures;
+}
+
 // --- State persistence ---
 
 function buildSavedState(): string {

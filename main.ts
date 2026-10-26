@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import SessionManager from './src/session-manager';
 import NotificationService from './src/notification';
-import { createTaskWorktrees, worktreeRoot, WorktreeError } from './src/worktree';
+import { createTaskWorktrees, removeTaskWorktrees, worktreeRoot, WorktreeError } from './src/worktree';
 import type { TaskWorktree } from './src/app-state-logic';
 
 const STATE_FILE = 'session-state.json';
@@ -249,6 +249,21 @@ function createWindow(): void {
     } catch (err) {
       if (err instanceof WorktreeError) return { ok: false, error: err.message };
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // Returns the worktrees that survived, with git's reason. Never forces and never deletes a
+  // branch (removeTaskWorktrees guarantees both). If the call itself throws, every record is
+  // reported as failed so the renderer keeps all of them rather than losing track of a tree.
+  ipcMain.handle('worktree:remove', (
+    _event: IpcMainInvokeEvent, worktrees: TaskWorktree[],
+  ): Array<{ worktree: TaskWorktree; reason: string }> => {
+    const list = Array.isArray(worktrees) ? worktrees : [];
+    try {
+      return removeTaskWorktrees(list);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return list.map(worktree => ({ worktree, reason }));
     }
   });
 

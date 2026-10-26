@@ -54,6 +54,7 @@ interface ElectronAPI {
   correctState(id: string, correctState: string): Promise<void>;
   getLogPath(): Promise<string>;
   createSessionAt(cwd: string, options?: { continue?: boolean }): Promise<SessionInfo | null>;
+  removeWorktrees(worktrees: TaskWorktree[]): Promise<WorktreeRemovalFailure[]>;
   createWorktrees(taskId: string, branch: string, repos: string[], existing: TaskWorktree[]): Promise<WorktreeResult>;
   saveState(state: string): Promise<void>;
   loadState(): Promise<string | null>;
@@ -81,6 +82,9 @@ interface TaskWorktree { repo: string; path: string; branch: string }
 type WorktreeResult =
   | { ok: true; worktrees: TaskWorktree[]; warnings: string[] }
   | { ok: false; error: string };
+
+/** A worktree that could not be removed, with git's own explanation. */
+interface WorktreeRemovalFailure { worktree: TaskWorktree; reason: string }
 
 interface TaskFields {
   description?: string;
