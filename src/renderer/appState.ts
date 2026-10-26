@@ -122,7 +122,7 @@ function createTaskWorktreesFor(task: Task): Promise<WorktreeResult> {
  * cleanup can still find them. Returns the failures for display.
  */
 async function removeTaskWorktreesFor(task: Task): Promise<WorktreeRemovalFailure[]> {
-  const attempted = task.worktrees ?? [];
+  const attempted = [...(task.worktrees ?? [])]; // a snapshot, not the live array
   if (attempted.length === 0) return [];
   let failures: WorktreeRemovalFailure[];
   try {

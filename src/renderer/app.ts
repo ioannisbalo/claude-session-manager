@@ -1,6 +1,8 @@
 let terminalWrapper: TerminalWrapper;
 let activeSessionId: string | null = null;
 const sessions = new Map<string, SessionInfo>();
+/** Task ids with a worktree operation running (create or remove). Guards on state, not on a button. */
+const taskOpsInFlight = new Set<string>();
 
 document.addEventListener('DOMContentLoaded', () => {
   const terminalPanel = document.getElementById('terminal-panel')!;
@@ -616,24 +618,32 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     (header.querySelector('.task-status-btn') as HTMLElement).addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
+      // State-based guard: a re-render replaces this button, so a DOM flag would not survive.
+      if (taskOpsInFlight.has(task.id)) return;
       // Only the transition to done touches worktrees; every other advance is unchanged.
       if (task.status === 'doing' && task.worktrees?.length) {
-        const btnEl = e.currentTarget as HTMLButtonElement;
-        btnEl.disabled = true; // a second click would race the first removal
+        taskOpsInFlight.add(task.id);
         void (async () => {
-          const removedCount = task.worktrees!.length;
-          const failures = await removeTaskWorktreesFor(task);
-          advanceTaskStatus(task);
-          renderSidebar();
-          scheduleSave();
-          if (failures.length === 0) {
-            showNotice(`Removed ${removedCount} worktree${removedCount === 1 ? '' : 's'}. Branches were kept.`, 'info', 6000);
-          } else {
-            const kept = failures.map(f => `${f.worktree.repo || '(unknown repo)'}: ${f.reason}`).join('\n\n');
-            const head = failures.length === removedCount
-              ? `No worktrees were removed. They stay listed on this task, and the branch was kept.`
-              : `Removed ${removedCount - failures.length} of ${removedCount} worktrees. ${failures.length} could not be removed and stay listed on this task. Branches were kept.`;
-            showNotice(`${head}\n${kept}`, 'warn', 0);
+          try {
+            const attemptedCount = task.worktrees!.length;
+            const failures = await removeTaskWorktreesFor(task);
+            // Re-check so a stale continuation can never advance a second time.
+            if (task.status === 'doing') advanceTaskStatus(task);
+            renderSidebar();
+            scheduleSave();
+            if (failures.length === 0) {
+              showNotice(`Removed ${attemptedCount} worktree${attemptedCount === 1 ? '' : 's'}. The branch was kept.`, 'info', 6000);
+            } else {
+              const kept = failures.map(f => `${f.worktree.repo || '(unknown repo)'}: ${f.reason}`).join('\n\n');
+              const head = failures.length === attemptedCount
+                ? `No worktrees were removed. They stay listed on this task, and the branch was kept.`
+                : `Removed ${attemptedCount - failures.length} of ${attemptedCount} worktrees. ${failures.length} could not be removed and ${failures.length === 1 ? 'stays' : 'stay'} listed on this task. The branch was kept.`;
+              const remedy = 'To retry: commit or stash the changes, then reopen the task with \u21A9 and mark it done again. ' +
+                'A done task disappears from the list after 24 hours, so do this soon.';
+              showNotice(`${head}\n${kept}\n\n${remedy}`, 'warn', 0);
+            }
+          } finally {
+            taskOpsInFlight.delete(task.id);
           }
         })();
         return;
@@ -657,14 +667,16 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     (header.querySelector('.task-session-btn') as HTMLElement).addEventListener('click', async (e: MouseEvent) => {
       e.stopPropagation();
-      const btn = e.currentTarget as HTMLButtonElement;
-
+      const guarded = !!task.repos?.length;
+      if (guarded) {
+        if (taskOpsInFlight.has(task.id)) return;
+        taskOpsInFlight.add(task.id);
+      }
+      try {
       let session: SessionInfo | null;
       if (!task.repos?.length) {
         session = await window.api.createSession();
       } else {
-        if (btn.disabled) return;
-        btn.disabled = true;
         showNotice('Creating worktrees\u2026 this can take a few seconds', 'info', 0);
         // The git calls block the main process, so let the notice paint before they start.
         await new Promise<void>(r => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -674,7 +686,6 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         } catch (err) {
           result = { ok: false, error: err instanceof Error ? err.message : String(err) };
         }
-        btn.disabled = false;
         if (!result.ok) {
           // No session, and task.worktrees is untouched. Rollback removes what this attempt
           // created, but a branch git created before failing can survive it.
@@ -718,6 +729,9 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       renderSidebar();
       scheduleSave();
       switchToSession(session.id);
+      } finally {
+        if (guarded) taskOpsInFlight.delete(task.id);
+      }
     });
 
     header.addEventListener('click', (e: MouseEvent) => {
