@@ -22,6 +22,9 @@ import {
   partitionSidebar,
   TaskStatus,
   TaskType,
+  TaskWorktree,
+  taskSlug,
+  taskBranchName,
 } from './app-state-logic';
 
 function createState(overrides?: Partial<AppState>): AppState {
@@ -423,6 +426,46 @@ describe('app-state-logic', () => {
       expect(() => reconstructFromSaved(migrated, new Map())).not.toThrow();
     });
 
+    it('reads ticketKey and worktrees off a saved task', () => {
+      const saved = {
+        version: 2, sessions: [], taskCounter: 1,
+        tasks: [{
+          id: 't1', title: 'Wt', status: 'doing', sessionIds: [], collapsed: false, createdAt: 5,
+          ticketKey: 'BLOC-6019',
+          worktrees: [{ repo: '/r', path: '/w', branch: 'BLOC-6019-wt' }],
+        }],
+      };
+      const task = migrateSavedState(saved, 9000).tasks[0];
+      expect(task.ticketKey).toBe('BLOC-6019');
+      expect(task.worktrees).toEqual([{ repo: '/r', path: '/w', branch: 'BLOC-6019-wt' }]);
+    });
+
+    it('drops malformed worktree entries and omits worktrees when none survive', () => {
+      const saved = {
+        version: 2, sessions: [], taskCounter: 1,
+        tasks: [
+          {
+            id: 't1', title: 'Mixed', status: 'doing', sessionIds: [], collapsed: false, createdAt: 5,
+            worktrees: [
+              { repo: '/r', path: '/w', branch: 'b' },
+              { repo: '/r', path: 42, branch: 'b' },
+              { repo: '/r', path: '/w' },
+              'nonsense',
+              null,
+            ],
+          },
+          {
+            id: 't2', title: 'AllBad', status: 'doing', sessionIds: [], collapsed: false, createdAt: 5,
+            worktrees: 'not an array', ticketKey: '',
+          },
+        ],
+      };
+      const [mixed, allBad] = migrateSavedState(saved, 9000).tasks;
+      expect(mixed.worktrees).toEqual([{ repo: '/r', path: '/w', branch: 'b' }]);
+      expect('worktrees' in allBad).toBe(false);
+      expect('ticketKey' in allBad).toBe(false);
+    });
+
     it('returns usable empty state for malformed input instead of throwing', () => {
       for (const bad of [null, undefined, 42, 'nonsense', {}, { groups: 'not an array' }]) {
         const result = migrateSavedState(bad, 9000);
@@ -480,6 +523,12 @@ describe('app-state-logic', () => {
       expect('links' in task).toBe(false);
     });
 
+    it('stores the ticket key when given and omits it when not', () => {
+      const state = createState();
+      expect(createTask(state, 'Keyed', 'doing', 1, { ticketKey: 'BLOC-6019' }).ticketKey).toBe('BLOC-6019');
+      expect('ticketKey' in createTask(state, 'Bare', 'doing', 1)).toBe(false);
+    });
+
     it('trims the title and falls back when it is blank', () => {
       const state = createState();
       expect(createTask(state, '  spaced  ', 'doing', 0).title).toBe('spaced');
@@ -516,6 +565,22 @@ describe('app-state-logic', () => {
       expect('type' in task).toBe(false);
       expect('repos' in task).toBe(false);
       expect('links' in task).toBe(false);
+    });
+
+    it('writes the ticket key and deletes it when cleared', () => {
+      const task = seeded();
+      updateTask(task, 'After', { ticketKey: 'BLOC-1' });
+      expect(task.ticketKey).toBe('BLOC-1');
+      updateTask(task, 'After', {});
+      expect('ticketKey' in task).toBe(false);
+    });
+
+    it('never touches worktrees, which an edit form does not own', () => {
+      const task = seeded();
+      const worktrees: TaskWorktree[] = [{ repo: '/r', path: '/w', branch: 'BLOC-1-x' }];
+      task.worktrees = worktrees;
+      updateTask(task, 'After', {});
+      expect(task.worktrees).toEqual([{ repo: '/r', path: '/w', branch: 'BLOC-1-x' }]);
     });
 
     it('leaves status, collapsed, createdAt, completedAt and sessionIds untouched', () => {
@@ -748,5 +813,47 @@ describe('app-state-logic', () => {
 
       expect(getVisibleSessionOrder(state, new Set(['alive']))).toEqual(['alive']);
     });
+  });
+});
+
+describe('taskSlug', () => {
+  it('lowercases and joins words with single dashes', () => {
+    expect(taskSlug('Fix  webhook   RETRY')).toBe('fix-webhook-retry');
+  });
+
+  it('collapses punctuation and trims leading and trailing dashes', () => {
+    expect(taskSlug('  --Fix: the "retry" bug!  ')).toBe('fix-the-retry-bug');
+  });
+
+  it('truncates to 40 characters at a dash boundary', () => {
+    const slug = taskSlug('upgrade the async kafka consumer library across every service');
+    expect(slug.length).toBeLessThanOrEqual(40);
+    expect(slug.endsWith('-')).toBe(false);
+    expect(slug).toBe('upgrade-the-async-kafka-consumer-library');
+  });
+
+  it('returns empty for a title with nothing slugifiable', () => {
+    expect(taskSlug('!!! ???')).toBe('');
+  });
+});
+
+describe('taskBranchName', () => {
+  it('joins the ticket key and the slug', () => {
+    expect(taskBranchName({ id: 'task-7', title: 'Fix retry', ticketKey: 'BLOC-6019' }))
+      .toBe('BLOC-6019-fix-retry');
+  });
+
+  it('uses the slug alone when there is no ticket key', () => {
+    expect(taskBranchName({ id: 'task-7', title: 'Fix retry' })).toBe('fix-retry');
+  });
+
+  it('treats an empty ticket key as absent', () => {
+    expect(taskBranchName({ id: 'task-7', title: 'Fix retry', ticketKey: '' })).toBe('fix-retry');
+  });
+
+  // Review Focus #4
+  it('falls back to the task id when the title slugifies to nothing', () => {
+    expect(taskBranchName({ id: 'task-7', title: '!!! ???' })).toBe('task-7');
+    expect(taskBranchName({ id: 'task-7', title: '!!!', ticketKey: 'BLOC-1' })).toBe('BLOC-1-task-7');
   });
 });

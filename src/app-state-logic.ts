@@ -13,7 +13,11 @@ export interface TaskFields {
   type?: TaskType;
   repos?: string[];
   links?: string[];
+  ticketKey?: string;
 }
+
+/** A git worktree a task has checked out, one per repo. */
+export interface TaskWorktree { repo: string; path: string; branch: string }
 
 export interface Task {
   id: string;
@@ -27,6 +31,8 @@ export interface Task {
   type?: TaskType;
   repos?: string[];
   links?: string[];
+  ticketKey?: string;
+  worktrees?: TaskWorktree[];
 }
 
 export interface SessionData {
@@ -182,6 +188,7 @@ export function createTask(
   if (fields.type !== undefined) task.type = fields.type;
   if (fields.repos !== undefined) task.repos = fields.repos;
   if (fields.links !== undefined) task.links = fields.links;
+  if (fields.ticketKey !== undefined) task.ticketKey = fields.ticketKey;
 
   state.tasks.set(task.id, task);
   return task;
@@ -210,6 +217,7 @@ export function updateTask(task: Task, title: string, fields: TaskFields): void 
   applyOptionalField(task, 'type', fields.type);
   applyOptionalField(task, 'repos', fields.repos);
   applyOptionalField(task, 'links', fields.links);
+  applyOptionalField(task, 'ticketKey', fields.ticketKey);
 }
 
 /**
@@ -279,6 +287,38 @@ export function attachSessionToTask(state: AppState, sessionId: string, taskId: 
   target.sessionIds.push(sessionId);
 }
 
+/** Git ref-safe slug length; longer titles are cut back to a word boundary. */
+const SLUG_MAX_LENGTH = 40;
+
+/**
+ * Lowercase, dash-separated, ASCII-only slug of a title. Every result is a legal
+ * git ref component: no leading, trailing or doubled dashes, and no characters
+ * git refuses. Returns '' when the title has nothing slugifiable.
+ */
+export function taskSlug(title: string): string {
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (slug.length <= SLUG_MAX_LENGTH) return slug;
+
+  // Cut at the limit, then back to the last dash so no word is split. A single
+  // word longer than the limit has no dash to cut at, so it is hard-cut.
+  let cut = slug.slice(0, SLUG_MAX_LENGTH);
+  if (slug.charAt(SLUG_MAX_LENGTH) !== '-') {
+    const lastDash = cut.lastIndexOf('-');
+    if (lastDash > 0) cut = cut.slice(0, lastDash);
+  }
+  return cut;
+}
+
+/**
+ * The branch a task's worktrees check out: `<ticketKey>-<slug>`, or the slug
+ * alone without a ticket key. A title that slugifies to nothing falls back to
+ * the task id, so the branch is never empty.
+ */
+export function taskBranchName(task: Pick<Task, 'id' | 'title' | 'ticketKey'>): string {
+  const slug = taskSlug(task.title) || task.id;
+  return task.ticketKey ? `${task.ticketKey}-${slug}` : slug;
+}
+
 /**
  * Build a serializable saved state from live data.
  */
@@ -341,6 +381,12 @@ function isTaskType(value: unknown): value is TaskType {
   return typeof value === 'string' && TASK_TYPES.includes(value);
 }
 
+function toWorktree(raw: Record<string, unknown>): TaskWorktree | null {
+  const { repo, path, branch } = raw;
+  if (typeof repo !== 'string' || typeof path !== 'string' || typeof branch !== 'string') return null;
+  return { repo, path, branch };
+}
+
 function toTask(raw: Record<string, unknown>, title: unknown, now: number): Task | null {
   const id = raw.id;
   if (typeof id !== 'string' || id === '') return null;
@@ -361,6 +407,10 @@ function toTask(raw: Record<string, unknown>, title: unknown, now: number): Task
   if (isTaskType(raw.type)) task.type = raw.type;
   if (Array.isArray(raw.repos)) task.repos = raw.repos.filter((r): r is string => typeof r === 'string');
   if (Array.isArray(raw.links)) task.links = raw.links.filter((l): l is string => typeof l === 'string');
+  // Empty string is treated as absent, so a file cannot smuggle in an empty key.
+  if (typeof raw.ticketKey === 'string' && raw.ticketKey !== '') task.ticketKey = raw.ticketKey;
+  const worktrees = asRecords(raw.worktrees).map(toWorktree).filter(notNull);
+  if (worktrees.length > 0) task.worktrees = worktrees;
   return task;
 }
 
