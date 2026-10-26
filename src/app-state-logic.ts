@@ -310,13 +310,24 @@ export function taskSlug(title: string): string {
 }
 
 /**
+ * A ticket key made safe for a git ref. Case is preserved, because ticket keys
+ * are conventionally uppercase and the branch must still match the ticket.
+ * Returns '' when nothing survives, which callers treat as no key.
+ */
+function sanitiseTicketKey(key: string): string {
+  return key.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/**
  * The branch a task's worktrees check out: `<ticketKey>-<slug>`, or the slug
  * alone without a ticket key. A title that slugifies to nothing falls back to
- * the task id, so the branch is never empty.
+ * the task id, so the branch is never empty. The key is sanitised too, so the
+ * result is a legal git ref whatever the user typed.
  */
 export function taskBranchName(task: Pick<Task, 'id' | 'title' | 'ticketKey'>): string {
   const slug = taskSlug(task.title) || task.id;
-  return task.ticketKey ? `${task.ticketKey}-${slug}` : slug;
+  const key = sanitiseTicketKey(task.ticketKey ?? '');
+  return key ? `${key}-${slug}` : slug;
 }
 
 /**

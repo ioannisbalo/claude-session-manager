@@ -851,6 +851,32 @@ describe('taskBranchName', () => {
     expect(taskBranchName({ id: 'task-7', title: 'Fix retry', ticketKey: '' })).toBe('fix-retry');
   });
 
+  it('sanitises a ticket key containing a space and a dot', () => {
+    const name = taskBranchName({ id: 'task-7', title: 'Fix retry', ticketKey: 'BLOC 6019.1' });
+    expect(name).toBe('BLOC-6019-1-fix-retry');
+    expect(name).not.toMatch(/[ .]/);
+  });
+
+  it('preserves the case of the ticket key', () => {
+    expect(taskBranchName({ id: 'task-7', title: 'Fix retry', ticketKey: 'BLOC-6019' }))
+      .toBe('BLOC-6019-fix-retry');
+  });
+
+  it('treats a ticket key of only punctuation as absent', () => {
+    expect(taskBranchName({ id: 'task-7', title: 'Fix retry', ticketKey: '~^:?' })).toBe('fix-retry');
+  });
+
+  it('never starts or ends with a dash and never contains a double dot', () => {
+    const keys = ['  BLOC~6019..x^  ', '..BLOC', 'BLOC:*?[\\', 'a..b ~ c'];
+    for (const ticketKey of keys) {
+      const name = taskBranchName({ id: 'task-7', title: '--Fix retry--', ticketKey });
+      expect(name.startsWith('-')).toBe(false);
+      expect(name.endsWith('-')).toBe(false);
+      expect(name).not.toContain('..');
+      expect(name).toMatch(/^[A-Za-z0-9-]+$/);
+    }
+  });
+
   // Review Focus #4
   it('falls back to the task id when the title slugifies to nothing', () => {
     expect(taskBranchName({ id: 'task-7', title: '!!! ???' })).toBe('task-7');
