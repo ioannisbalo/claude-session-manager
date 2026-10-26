@@ -41,10 +41,23 @@ export function resolveBaseRef(repoPath: string): string {
   }
 }
 
+export const FETCH_TIMEOUT_MS = 15000;
+
 /** Returns a warning when the fetch failed, null on success. Never throws. */
 export function fetchRepo(repoPath: string): string | null {
   try {
-    git(repoPath, ['fetch', 'origin']);
+    // execFileSync blocks the Electron main process, so bound it and never prompt.
+    execFileSync('git', ['fetch', '--quiet', 'origin'], {
+      cwd: repoPath,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: FETCH_TIMEOUT_MS,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
+      },
+    });
     return null;
   } catch (err) {
     return `Could not fetch ${repoPath}: ${gitMessage(err)}`;
@@ -64,7 +77,7 @@ export function branchExists(repoPath: string, branch: string): boolean {
 export function addWorktree(repoPath: string, worktreePath: string, branch: string, baseRef: string | null): void {
   const args = baseRef === null
     ? ['worktree', 'add', worktreePath, branch]
-    : ['worktree', 'add', '-b', branch, worktreePath, baseRef];
+    : ['worktree', 'add', '--no-track', '-b', branch, worktreePath, baseRef];
   try {
     git(repoPath, args);
   } catch (err) {

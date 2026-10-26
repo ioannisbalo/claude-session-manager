@@ -8,6 +8,7 @@ import {
   isGitRepo,
   resolveBaseRef,
   fetchRepo,
+  FETCH_TIMEOUT_MS,
   branchExists,
   addWorktree,
   removeWorktree,
@@ -63,6 +64,9 @@ describe('worktree primitives', () => {
     addWorktree(repo, wt, 'feature-x', resolveBaseRef(repo));
     expect(fs.existsSync(path.join(wt, '.git'))).toBe(true);
     expect(branchExists(repo, 'feature-x')).toBe(true);
+    expect(() =>
+      execFileSync('git', ['rev-parse', '--abbrev-ref', 'feature-x@{upstream}'], { cwd: repo, stdio: 'pipe' }),
+    ).toThrow();
   });
 
   it('attaches to an existing branch when baseRef is null', () => {
@@ -79,6 +83,7 @@ describe('worktree primitives', () => {
     addWorktree(repo, wt, 'feature-w', resolveBaseRef(repo));
     removeWorktree(repo, wt);
     expect(fs.existsSync(wt)).toBe(false);
+    expect(branchExists(repo, 'feature-w')).toBe(true);
   });
 
   it('refuses to remove a worktree with uncommitted changes', () => {
@@ -130,6 +135,14 @@ describe('worktree primitives', () => {
     execFileSync('git', ['remote', 'set-url', 'origin', path.join(tmp, 'nowhere')], { cwd: repo });
     expect(fetchRepo(repo)).toEqual(expect.any(String));
     expect(fetchRepo(path.join(tmp, 'missing'))).toEqual(expect.any(String));
+  });
+
+  it('fetchRepo returns a warning promptly for an unreachable remote', () => {
+    const repo = makeRepo('j');
+    execFileSync('git', ['remote', 'set-url', 'origin', 'http://127.0.0.1:1/x.git'], { cwd: repo });
+    const start = Date.now();
+    expect(fetchRepo(repo)).toEqual(expect.any(String));
+    expect(Date.now() - start).toBeLessThan(FETCH_TIMEOUT_MS / 2);
   });
 
   it('branchExists is false for an unknown branch', () => {
