@@ -267,6 +267,32 @@ describe('task worktrees', () => {
     expect(worktrees).toHaveLength(2);
   });
 
+  it('deletes the created branch on rollback even when the clone is on a feature branch', () => {
+    const good = makeRepo('fg');
+    const bad = makeRepo('fb');
+    git(good, 'checkout', '-b', 'BLOC-9999-wip'); // HEAD is not origin/HEAD, as in many real clones
+    execFileSync('git', ['branch', 'feat'], { cwd: bad });
+    expect(() => createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-17', branch: 'feat', existing: [] }))
+      .toThrow(WorktreeError);
+    expect(branchExists(good, 'feat')).toBe(false);
+    execFileSync('git', ['branch', '-D', 'feat'], { cwd: bad });
+    expect(createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-17', branch: 'feat', existing: [] }).worktrees)
+      .toHaveLength(2);
+  });
+
+  it('keeps a created branch that has gained a commit before rollback', () => {
+    const good = makeRepo('cg');
+    const bad = makeRepo('cb');
+    execFileSync('git', ['branch', 'work'], { cwd: bad });
+    // A post-checkout hook commits inside the new worktree, standing in for work done mid-attempt.
+    const hook = path.join(good, '.git', 'hooks', 'post-checkout');
+    fs.writeFileSync(hook, '#!/bin/sh\ngit -c user.email=t@e.com -c user.name=T -c commit.gpgsign=false commit --allow-empty -q -m work\n');
+    fs.chmodSync(hook, 0o755);
+    expect(() => createTaskWorktrees({ repos: [good, bad], root: tmp, taskId: 'task-18', branch: 'work', existing: [] }))
+      .toThrow(WorktreeError);
+    expect(branchExists(good, 'work')).toBe(true);
+  });
+
   it('normal removal never deletes the branch', () => {
     const good = makeRepo('kg');
     const { worktrees } = createTaskWorktrees({ repos: [good], root: tmp, taskId: 'task-16', branch: 'unsafe', existing: [] });

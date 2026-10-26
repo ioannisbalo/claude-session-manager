@@ -154,7 +154,7 @@ function validateRepo(repoPath: string): void {
 /**
  * All-or-nothing: either every repo gets a worktree on `branch`, or the ones created in this
  * call are removed and a WorktreeError is thrown. Worktrees in `existing` are never removed here,
- * and a branch is deleted (safe `-d` only) only for worktrees this call created on a new branch.
+ * and a branch is deleted only for worktrees this call created on a new branch whose tip still equals its base.
  */
 export function createTaskWorktrees(opts: {
   repos: string[];
@@ -180,7 +180,7 @@ export function createTaskWorktrees(opts: {
   });
 
   const worktrees: TaskWorktree[] = [];
-  const created: Array<TaskWorktree & { newBranch: boolean }> = [];
+  const created: Array<TaskWorktree & { baseRef: string | null }> = [];
   const warnings: string[] = [];
 
   const rollback = () => {
@@ -189,10 +189,16 @@ export function createTaskWorktrees(opts: {
         removeWorktree(wt.repo, wt.path);
         fs.rmdirSync(path.dirname(wt.path)); // only succeeds when empty
       } catch { /* best effort: the original error is the one to report */ }
-      // Only a branch this attempt created, and only the safe delete: git refuses if it has
-      // commits. Normal removal never deletes branches; this is rollback alone.
-      if (wt.newBranch) {
-        try { git(wt.repo, ['branch', '-d', wt.branch]); } catch { /* refused: leave it */ }
+      // Only a branch this attempt created, and only when its tip is still exactly its base:
+      // then it holds nothing and -D loses nothing. (-d compares against the checked-out HEAD,
+      // which is the wrong reference.) Anything else, or any doubt, leaves the branch.
+      // Normal removal never deletes branches; this is rollback alone.
+      if (wt.baseRef !== null) {
+        try {
+          if (git(wt.repo, ['rev-parse', wt.branch]).trim() === git(wt.repo, ['rev-parse', wt.baseRef]).trim()) {
+            git(wt.repo, ['branch', '-D', wt.branch]);
+          }
+        } catch { /* leave it */ }
       }
     }
   };
@@ -227,7 +233,7 @@ export function createTaskWorktrees(opts: {
 
       addWorktree(repo, target, branch, from);
       const wt = { repo, path: target, branch };
-      created.push({ ...wt, newBranch: from !== null });
+      created.push({ ...wt, baseRef: from });
       worktrees.push(wt);
     }
   } catch (err) {
