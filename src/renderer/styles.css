@@ -644,3 +644,25 @@ html, body {
 .session-group-header[data-task-type="chore"]   .group-collapse-icon { color: var(--type-chore); }
 .session-group-header[data-task-type="review"]  .group-collapse-icon { color: var(--type-review); }
 .session-group-header[data-task-type="spike"]   .group-collapse-icon { color: var(--type-spike); }
+
+/* Transient message for outcomes that have no other place to appear (worktree creation). */
+#notice {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  max-width: 420px;
+  padding: 8px 12px;
+  background: var(--bg-active);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  user-select: text;
+  cursor: pointer;
+  z-index: 100;
+}
+#notice.error { border-color: var(--color-done); }
+#notice.warn { border-color: var(--color-needs-input); }
+.task-session-btn:disabled { opacity: 0.5; cursor: progress; }

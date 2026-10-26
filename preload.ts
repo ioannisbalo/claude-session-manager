@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('api', {
   getLogPath: (): Promise<string> => ipcRenderer.invoke('session:log-path'),
 
   createSessionAt: (cwd: string, options?: { continue?: boolean }): Promise<unknown> => ipcRenderer.invoke('session:create-at', cwd, options),
+  createWorktrees: (taskId: string, branch: string, repos: string[], existing: unknown[]): Promise<unknown> =>
+    ipcRenderer.invoke('worktree:create', taskId, branch, repos, existing),
   saveState: (state: string): Promise<void> => ipcRenderer.invoke('state:save', state),
   loadState: (): Promise<string | null> => ipcRenderer.invoke('state:load'),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),

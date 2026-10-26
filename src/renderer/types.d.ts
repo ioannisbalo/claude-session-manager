@@ -54,6 +54,7 @@ interface ElectronAPI {
   correctState(id: string, correctState: string): Promise<void>;
   getLogPath(): Promise<string>;
   createSessionAt(cwd: string, options?: { continue?: boolean }): Promise<SessionInfo | null>;
+  createWorktrees(taskId: string, branch: string, repos: string[], existing: TaskWorktree[]): Promise<WorktreeResult>;
   saveState(state: string): Promise<void>;
   loadState(): Promise<string | null>;
   getPathForFile(file: File): string;
@@ -76,6 +77,10 @@ type TaskType = 'feature' | 'bug' | 'chore' | 'review' | 'spike';
 
 /** A git worktree a task has checked out, one per repo. */
 interface TaskWorktree { repo: string; path: string; branch: string }
+
+type WorktreeResult =
+  | { ok: true; worktrees: TaskWorktree[]; warnings: string[] }
+  | { ok: false; error: string };
 
 interface TaskFields {
   description?: string;

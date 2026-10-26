@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import SessionManager from './src/session-manager';
 import NotificationService from './src/notification';
+import { createTaskWorktrees, worktreeRoot, WorktreeError } from './src/worktree';
+import type { TaskWorktree } from './src/app-state-logic';
 
 const STATE_FILE = 'session-state.json';
 const WINDOW_STATE_FILE = 'window-state.json';
@@ -232,6 +234,22 @@ function createWindow(): void {
     if (!fs.existsSync(cwd)) return null;
     const session = sessionManager!.createSession(cwd, options);
     return { id: session.id, name: session.name, cwd: session.cwd, status: session.status };
+  });
+
+  // Synchronous git work: the main process is blocked for the duration (each fetch is capped at
+  // 15s). Returns a union instead of throwing, because an Error crossing IPC loses its type.
+  ipcMain.handle('worktree:create', (
+    _event: IpcMainInvokeEvent, taskId: string, branch: string, repos: string[], existing: TaskWorktree[],
+  ): { ok: true; worktrees: TaskWorktree[]; warnings: string[] } | { ok: false; error: string } => {
+    try {
+      const { worktrees, warnings } = createTaskWorktrees({
+        repos, root: worktreeRoot(), taskId, branch, existing: existing ?? [],
+      });
+      return { ok: true, worktrees, warnings };
+    } catch (err) {
+      if (err instanceof WorktreeError) return { ok: false, error: err.message };
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   });
 
   // State persistence

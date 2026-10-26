@@ -635,7 +635,48 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     (header.querySelector('.task-session-btn') as HTMLElement).addEventListener('click', async (e: MouseEvent) => {
       e.stopPropagation();
-      const session = await window.api.createSession();
+      const btn = e.currentTarget as HTMLButtonElement;
+
+      let session: SessionInfo | null;
+      if (!task.repos?.length) {
+        session = await window.api.createSession();
+      } else {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        showNotice('Creating worktrees\u2026 this can take a few seconds', 'info', 0);
+        // The git calls block the main process, so let the notice paint before they start.
+        await new Promise<void>(r => requestAnimationFrame(() => setTimeout(r, 0)));
+        let result: WorktreeResult;
+        try {
+          result = await createTaskWorktreesFor(task);
+        } catch (err) {
+          result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+        btn.disabled = false;
+        if (!result.ok) {
+          // No session, and task.worktrees is untouched. Rollback removes what this attempt
+          // created, but a branch git created before failing can survive it.
+          showNotice(
+            `Could not create worktrees. No session was started.\n${result.error}\n` +
+            'Anything left behind is named above; a leftover branch can be removed with git branch -D.',
+            'error', 0,
+          );
+          return;
+        }
+        // The task root is the parent of a returned worktree, never rebuilt: directory names
+        // are disambiguated when two repos share a basename.
+        const root = result.worktrees[0].path.replace(/\/[^/]+\/?$/, '');
+        const kept = (task.worktrees ?? []).filter(w => w.branch !== result.worktrees[0].branch);
+        task.worktrees = [...kept, ...result.worktrees];
+        session = await window.api.createSessionAt(root);
+        scheduleSave();
+        if (!session) {
+          showNotice(`Worktrees were created at ${root} but the session could not be started. Press + again to retry.`, 'error', 0);
+          return;
+        }
+        if (result.warnings.length > 0) showNotice(result.warnings.join('\n'), 'warn', 0);
+        else hideNotice();
+      }
       if (!session) return;
       sessions.set(session.id, session);
       attachSessionToTask(session.id, task.id);
@@ -709,6 +750,23 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       }
     }
   }
+
+  // One transient message area. textContent only: errors embed user paths and git output.
+  const noticeEl = document.getElementById('notice') as HTMLElement;
+  let noticeTimer: number | undefined;
+  function hideNotice(): void {
+    window.clearTimeout(noticeTimer);
+    noticeEl.hidden = true;
+  }
+  /** durationMs 0 keeps it until clicked or replaced. */
+  function showNotice(text: string, kind: 'info' | 'warn' | 'error', durationMs: number): void {
+    window.clearTimeout(noticeTimer);
+    noticeEl.textContent = text;
+    noticeEl.className = kind === 'info' ? '' : kind;
+    noticeEl.hidden = false;
+    if (durationMs > 0) noticeTimer = window.setTimeout(hideNotice, durationMs);
+  }
+  noticeEl.addEventListener('click', hideNotice);
 
   function renderSidebar(): void {
     if (dragInProgress || renameInProgress) return;

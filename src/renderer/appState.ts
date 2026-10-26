@@ -108,6 +108,14 @@ function attachSessionToTask(sessionId: string, taskId: string): void {
   TaskLogic.attachSessionToTask(appState, sessionId, taskId);
 }
 
+/**
+ * Create the task's worktrees on its branch. The branch comes from taskBranchName, which
+ * sanitises the stored ticket key; task.ticketKey must never be read directly for this.
+ */
+function createTaskWorktreesFor(task: Task): Promise<WorktreeResult> {
+  return window.api.createWorktrees(task.id, TaskLogic.taskBranchName(task), task.repos ?? [], task.worktrees ?? []);
+}
+
 // --- State persistence ---
 
 function buildSavedState(): string {
