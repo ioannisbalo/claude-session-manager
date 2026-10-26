@@ -328,6 +328,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
   const modalTitle = document.getElementById('task-modal-title') as HTMLInputElement;
   const modalDescription = document.getElementById('task-modal-description') as HTMLTextAreaElement;
   const modalType = document.getElementById('task-modal-type') as HTMLSelectElement;
+  const modalTicket = document.getElementById('task-modal-ticket') as HTMLInputElement;
   const modalSave = document.getElementById('task-modal-save') as HTMLButtonElement;
   const modalCancel = document.getElementById('task-modal-cancel') as HTMLButtonElement;
 
@@ -388,6 +389,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     modalTitle.value = task?.title ?? '';
     modalDescription.value = task?.description ?? '';
     modalType.value = task?.type ?? '';
+    modalTicket.value = task?.ticketKey ?? '';
     // Absent means empty: a task saved before these fields existed has neither.
     modalRepos = [...(task?.repos ?? [])];
     modalLinks = [...(task?.links ?? [])];
@@ -455,11 +457,13 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     const description = modalDescription.value.trim();
     const type = modalType.value as TaskType | '';
+    const ticketKey = modalTicket.value.trim();
 
     if (modalMode === 'create') {
       createTaskFromModal(title, modalCreateStatus, {
         ...(description !== '' ? { description } : {}),
         ...(type !== '' ? { type } : {}),
+        ...(ticketKey !== '' ? { ticketKey } : {}),
         ...(modalRepos.length > 0 ? { repos: [...modalRepos] } : {}),
         ...(modalLinks.length > 0 ? { links: [...modalLinks] } : {}),
       });
@@ -469,6 +473,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       updateTaskFromModal(modalEditTarget, title, {
         ...(description !== '' ? { description } : {}),
         ...(type !== '' ? { type } : {}),
+        ...(ticketKey !== '' ? { ticketKey } : {}),
         ...(modalRepos.length > 0 ? { repos: [...modalRepos] } : {}),
         ...(modalLinks.length > 0 ? { links: [...modalLinks] } : {}),
       });

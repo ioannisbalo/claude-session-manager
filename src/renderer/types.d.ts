@@ -74,11 +74,15 @@ type TaskStatus = 'backlog' | 'doing' | 'done';
 
 type TaskType = 'feature' | 'bug' | 'chore' | 'review' | 'spike';
 
+/** A git worktree a task has checked out, one per repo. */
+interface TaskWorktree { repo: string; path: string; branch: string }
+
 interface TaskFields {
   description?: string;
   type?: TaskType;
   repos?: string[];
   links?: string[];
+  ticketKey?: string;
 }
 
 interface Task {
@@ -93,6 +97,8 @@ interface Task {
   type?: TaskType;
   repos?: string[];
   links?: string[];
+  ticketKey?: string;
+  worktrees?: TaskWorktree[];
 }
 
 interface AppState {
@@ -135,6 +141,7 @@ declare const TaskLogic: {
   setTaskStatus(task: Task, status: TaskStatus, now: number): void;
   isTaskVisible(task: Task, now: number): boolean;
   migrateSavedState(raw: unknown, now: number): SavedState;
+  taskBranchName(task: Pick<Task, 'id' | 'title' | 'ticketKey'>): string;
 };
 
 // TerminalWrapper is declared in terminal.ts and loaded via script tag before app.ts
