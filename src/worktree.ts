@@ -133,7 +133,7 @@ export function repoWorktreePath(
  * a numeric suffix is the final fallback so this always terminates. Callers must have rejected
  * the same repo listed twice first, since that can never be told apart.
  */
-function worktreeDirNames(repos: string[]): Map<string, string> {
+export function repoDirNames(repos: string[]): Map<string, string> {
   const counts = new Map<string, number>();
   for (const r of repos) counts.set(path.basename(r), (counts.get(path.basename(r)) ?? 0) + 1);
   const nameAt = (r: string, levels: number): string => {
@@ -171,7 +171,7 @@ function repoToplevel(repoPath: string): string | null {
   }
 }
 
-function validateRepo(repoPath: string): void {
+export function validateRepo(repoPath: string): void {
   if (!repoPath || !isGitRepo(repoPath)) {
     throw new WorktreeError(`${repoPath}: not a git repository`, repoPath);
   }
@@ -205,7 +205,7 @@ export function createTaskWorktrees(opts: {
       throw new WorktreeError(`${repos[i]} is listed more than once (also as ${repos[first]})`, repos[i]);
     }
   });
-  const dirNames = worktreeDirNames(repos);
+  const dirNames = repoDirNames(repos);
   const targets = new Map(repos.map(r => [r, repoWorktreePath(root, taskId, branch, r, dirNames.get(r))] as const));
 
   const worktrees: TaskWorktree[] = [];
