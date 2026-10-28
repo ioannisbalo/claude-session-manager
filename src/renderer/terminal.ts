@@ -48,6 +48,14 @@ class TerminalWrapper {
       // On macOS the Option+drag override is gated behind this option, which
       // xterm defaults to false — without it there is no way to select at all.
       macOptionClickForcesSelection: true,
+      // Claude Code writes OSC 8 hyperlinks, which do NOT go through WebLinksAddon — that only
+      // matches bare URLs in the text. Without a linkHandler, xterm's default asks for
+      // confirmation in a blocking dialog and then calls window.open(), which under Electron is
+      // a new BrowserWindow carrying none of the user's browser profile. Same destination as a
+      // plain link: the real browser, via the main process.
+      linkHandler: {
+        activate: (_event: MouseEvent, uri: string) => { (window as any).api.openUrl(uri); },
+      },
       // ...and this one has to come off, or it fights the line above: xterm
       // reads any Alt gesture shorter than 500ms that selected 0-1 characters
       // as "move the cursor here" and writes a run of arrow keys to the PTY.

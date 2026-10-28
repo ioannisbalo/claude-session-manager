@@ -20,6 +20,19 @@ let lastKnownState: string | null = null;
 let statePath = '';
 let userDataPath = '';
 
+/**
+ * Hand a URL to the user's default browser, or ignore it.
+ *
+ * http/https only, and deliberately so: terminal output is not trusted input — a repository can
+ * print an OSC 8 hyperlink — and shell.openExternal on an arbitrary scheme hands that string to
+ * whatever the OS has registered for it.
+ */
+function openInBrowser(url: string): void {
+  if (url.startsWith('https://') || url.startsWith('http://')) {
+    void shell.openExternal(url);
+  }
+}
+
 function loadWindowState(userDataPath: string): { width: number; height: number; x?: number; y?: number } {
   try {
     const raw = fs.readFileSync(path.join(userDataPath, WINDOW_STATE_FILE), 'utf-8');
@@ -57,6 +70,25 @@ function createWindow(): void {
     },
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 12, y: 12 },
+  });
+
+  // Nothing in this app may open a URL in an Electron window. One would be a bare Chromium with
+  // none of the user's browser profile — no session, no extensions, no settings — which is worse
+  // than useless for the links that actually get clicked here (tickets, MRs, docs).
+  //
+  // xterm's OSC 8 handling is the path that reached this in practice; terminal.ts routes that to
+  // the IPC directly. These two are the backstop for everything else, including window.open from
+  // any future UI code, so the failure cannot come back by another route.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openInBrowser(url);
+    return { action: 'deny' };
+  });
+
+  // Renderer-initiated navigation only: loadFile from the main process does not fire this, so
+  // the app's own UI still loads. A link that would replace the UI opens in the browser instead.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    openInBrowser(url);
   });
 
   const appName = 'Claude Session Manager';
@@ -218,9 +250,7 @@ function createWindow(): void {
   });
 
   ipcMain.handle('open-url', (_event: IpcMainInvokeEvent, url: string) => {
-    if (url.startsWith('https://') || url.startsWith('http://')) {
-      shell.openExternal(url);
-    }
+    openInBrowser(url);
   });
 
   ipcMain.handle('session:correct-state', (_event: IpcMainInvokeEvent, sessionId: string, correctState: string) => {
