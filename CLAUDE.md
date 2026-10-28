@@ -17,7 +17,7 @@ Tests use Vitest. Test files are co-located with source (`src/*.test.ts`). No li
 ### Test structure
 
 - `src/state-detector.test.ts` — StateDetector unit tests (ANSI stripping, pattern matching, state machine transitions, timer behavior)
-- `src/app-state-logic.test.ts` — Pure logic tests for the task model: section partitioning and ordering, status transitions and the 24h done window, session attach/detach, saved-state versioning and the v1→v2 migration
+- `src/app-state-logic.test.ts` — Pure logic tests for the task model: section partitioning and ordering, status transitions and the Done cap, session attach/detach, saved-state versioning and the v1→v2 migration
 - `src/session-manager.test.ts` — SessionManager tests with mocked PTY and TransitionLogger (buffer management, write guards, kill/cleanup, state detection integration)
 
 `src/app-state-logic.ts` is the **single implementation** of the task/sidebar state logic, and the only part of the renderer path with tests. It is bundled by esbuild to `dist/src/renderer/app-state-logic.js` as the `TaskLogic` IIFE global; `src/renderer/appState.ts` holds thin wrappers over it plus the impure parts the pure module cannot own (async session re-creation over IPC). Do not re-implement an algorithm in the renderer — a second copy is what Phase 2b removed.

@@ -80,7 +80,7 @@ function hasPersistableState(): boolean {
 }
 
 function sidebarSections(): SidebarSections {
-  return TaskLogic.partitionSidebar(appState, liveSessionIds(), runningSessionIds(), Date.now());
+  return TaskLogic.partitionSidebar(appState, liveSessionIds(), runningSessionIds());
 }
 
 /** The contextual status button: backlog → doing → done → doing. */

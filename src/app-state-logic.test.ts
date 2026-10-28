@@ -12,8 +12,7 @@ import {
   buildSavedState,
   reconstructFromSaved,
   setTaskStatus,
-  isTaskVisible,
-  DONE_VISIBILITY_MS,
+  DONE_VISIBLE_LIMIT,
   migrateSavedState,
   SAVED_STATE_VERSION,
   createTask,
@@ -306,34 +305,6 @@ describe('app-state-logic', () => {
       setTaskStatus(task, 'done', 1000);
       setTaskStatus(task, 'done', 5000);
       expect(task.completedAt).toBe(1000);
-    });
-  });
-
-  describe('isTaskVisible', () => {
-    it('always shows backlog and doing tasks', () => {
-      const backlog = { ...makeTask('t1', []), status: 'backlog' as const };
-      const doing = makeTask('t2', []);
-      expect(isTaskVisible(backlog, 10 ** 12)).toBe(true);
-      expect(isTaskVisible(doing, 10 ** 12)).toBe(true);
-    });
-
-    it('shows a done task just inside 24h and hides it just outside', () => {
-      const task = makeTask('t1', []);
-      setTaskStatus(task, 'done', 0);
-      expect(isTaskVisible(task, DONE_VISIBILITY_MS - 1)).toBe(true);
-      expect(isTaskVisible(task, DONE_VISIBILITY_MS)).toBe(true);
-      expect(isTaskVisible(task, DONE_VISIBILITY_MS + 1)).toBe(false);
-    });
-
-    it('shows a done task that has no completedAt rather than vanishing it', () => {
-      const task = { ...makeTask('t1', []), status: 'done' as const };
-      expect(isTaskVisible(task, 10 ** 12)).toBe(true);
-    });
-
-    it('shows a done task whose completedAt is in the future', () => {
-      const task = makeTask('t1', []);
-      setTaskStatus(task, 'done', 10 ** 12);
-      expect(isTaskVisible(task, 1000)).toBe(true);
     });
   });
 
@@ -636,7 +607,7 @@ describe('app-state-logic', () => {
         ['backlog a', 'backlog', 300, []],
       ]);
 
-      const result = partitionSidebar(state, new Set(), new Set(), 1000);
+      const result = partitionSidebar(state, new Set(), new Set());
 
       expect(result.doing.map(t => t.title)).toEqual(['older doing', 'newer doing']);
       expect(result.backlog.map(t => t.title)).toEqual(['backlog a', 'backlog b']);
@@ -649,37 +620,66 @@ describe('app-state-logic', () => {
       setTaskStatus(first, 'done', 100);
       setTaskStatus(second, 'done', 200);
 
-      const result = partitionSidebar(state, new Set(), new Set(), 300);
+      const result = partitionSidebar(state, new Set(), new Set());
 
       expect(result.done.map(t => t.title)).toEqual(['closed second', 'closed first']);
     });
 
-    it('drops a done task once its 24h window lapses', () => {
-      const state = createState();
-      const task = createTask(state, 'old news', 'doing', 0);
-      setTaskStatus(task, 'done', 0);
-
-      expect(partitionSidebar(state, new Set(), new Set(), DONE_VISIBILITY_MS).done).toHaveLength(1);
-      expect(partitionSidebar(state, new Set(), new Set(), DONE_VISIBILITY_MS + 1).done).toHaveLength(0);
+    it('caps Done at six', () => {
+      // A tuning value, pinned so that changing it is a deliberate edit. Every
+      // other test here is written relative to the constant and so says nothing
+      // about what it actually is.
+      expect(DONE_VISIBLE_LIMIT).toBe(6);
     });
 
-    it('keeps a lapsed done task visible while it still has live sessions', () => {
+    it('keeps a done task however old it is, while under the cap', () => {
       const state = createState();
-      const task = createTask(state, 'done but busy', 'doing', 0);
-      task.sessionIds = ['s1'];
+      const task = createTask(state, 'ancient news', 'doing', 0);
       setTaskStatus(task, 'done', 0);
 
-      const result = partitionSidebar(state, new Set(['s1']), new Set(['s1']), DONE_VISIBILITY_MS + 1);
+      const result = partitionSidebar(state, new Set(), new Set());
+
+      // The 24h window dropped this; the cap keeps it until six newer ones close.
+      expect(result.done.map(t => t.title)).toEqual(['ancient news']);
+      expect(result.doneHidden).toBe(0);
+    });
+
+    it('shows the most recently completed DONE_VISIBLE_LIMIT and counts the rest', () => {
+      const state = createState();
+      for (let i = 0; i < DONE_VISIBLE_LIMIT + 3; i++) {
+        setTaskStatus(createTask(state, `done ${i}`, 'doing', 0), 'done', i * 100);
+      }
+
+      const result = partitionSidebar(state, new Set(), new Set());
+
+      expect(result.done).toHaveLength(DONE_VISIBLE_LIMIT);
+      expect(result.done[0].title).toBe(`done ${DONE_VISIBLE_LIMIT + 2}`);
+      expect(result.done[DONE_VISIBLE_LIMIT - 1].title).toBe('done 3');
+      expect(result.doneHidden).toBe(3);
+    });
+
+    it('shows a task pushed past the cap while a session of its own is running', () => {
+      const state = createState();
+      const stranded = createTask(state, 'done but busy', 'doing', 0);
+      stranded.sessionIds = ['s1'];
+      setTaskStatus(stranded, 'done', 0);
+      for (let i = 0; i < DONE_VISIBLE_LIMIT; i++) {
+        setTaskStatus(createTask(state, `newer ${i}`, 'doing', 0), 'done', (i + 1) * 100);
+      }
+
+      const result = partitionSidebar(state, new Set(['s1']), new Set(['s1']));
 
       // Hiding it would strand s1: it is in a task, so it is not loose either.
-      expect(result.done.map(t => t.title)).toEqual(['done but busy']);
+      expect(result.done.map(t => t.title)).toContain('done but busy');
+      expect(result.done).toHaveLength(DONE_VISIBLE_LIMIT + 1);
+      expect(result.doneHidden).toBe(0);
       expect(result.loose).toEqual([]);
     });
 
     it('reports sessions belonging to no task as loose', () => {
       const state = stateWith([['owns s1', 'doing', 0, ['s1']]]);
 
-      const result = partitionSidebar(state, new Set(['s1', 's2', 's3']), new Set(['s1', 's2', 's3']), 100);
+      const result = partitionSidebar(state, new Set(['s1', 's2', 's3']), new Set(['s1', 's2', 's3']));
 
       expect(result.loose).toEqual(['s2', 's3']);
     });
@@ -691,41 +691,53 @@ describe('app-state-logic', () => {
         ['c', 'backlog', 500, []],
       ]);
 
-      const once = partitionSidebar(state, new Set(), new Set(), 1000).backlog.map(t => t.id);
-      const twice = partitionSidebar(state, new Set(), new Set(), 1000).backlog.map(t => t.id);
+      const once = partitionSidebar(state, new Set(), new Set()).backlog.map(t => t.id);
+      const twice = partitionSidebar(state, new Set(), new Set()).backlog.map(t => t.id);
 
       expect(once).toEqual(twice);
       expect(once).toEqual(['task-1', 'task-2', 'task-3']);
     });
   });
 
-  describe('done-window exemption (running vs merely known sessions)', () => {
-    it('ages out a done task whose sessions have exited', () => {
+  describe('cap exemption (running vs merely known sessions)', () => {
+    /** Closes DONE_VISIBLE_LIMIT tasks newer than `task`, pushing it past the cap. */
+    function buryPastCap(state: AppState): void {
+      for (let i = 0; i < DONE_VISIBLE_LIMIT; i++) {
+        setTaskStatus(createTask(state, `newer ${i}`, 'doing', 0), 'done', (i + 1) * 100);
+      }
+    }
+
+    it('hides a buried done task whose sessions have exited', () => {
       const state = createState();
       const task = createTask(state, 'finished', 'doing', 0);
       task.sessionIds = ['s1'];
       setTaskStatus(task, 'done', 0);
+      buryPastCap(state);
 
       // s1 is still in the renderer's map (the row is kept so it can be closed)
       // but its process has exited, so it must not pin the task in Done.
       const known = new Set(['s1']);
       const running = new Set<string>();
 
-      expect(partitionSidebar(state, known, running, DONE_VISIBILITY_MS + 1).done).toEqual([]);
+      const result = partitionSidebar(state, known, running);
+
+      expect(result.done.map(t => t.title)).not.toContain('finished');
+      expect(result.doneHidden).toBe(1);
     });
 
-    it('keeps a lapsed done task while a session is actually running', () => {
+    it('keeps a buried done task while a session is actually running', () => {
       const state = createState();
       const task = createTask(state, 'done but busy', 'doing', 0);
       task.sessionIds = ['s1'];
       setTaskStatus(task, 'done', 0);
+      buryPastCap(state);
 
       const live = new Set(['s1']);
 
-      expect(partitionSidebar(state, live, live, DONE_VISIBILITY_MS + 1).done).toHaveLength(1);
+      expect(partitionSidebar(state, live, live).done.map(t => t.title)).toContain('done but busy');
     });
 
-    it('navigation still reaches a lapsed done task\'s sessions', () => {
+    it('navigation still reaches a buried done task\'s sessions', () => {
       const state = createState();
       const task = createTask(state, 'long done', 'doing', 0);
       task.sessionIds = ['s1'];

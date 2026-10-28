@@ -127,6 +127,7 @@ interface SidebarSections {
   doing: Task[];
   backlog: Task[];
   done: Task[];
+  doneHidden: number;
   loose: string[];
 }
 
@@ -134,8 +135,8 @@ declare const TaskLogic: {
   createTask(state: AppState, title: string, status: TaskStatus, now: number, fields?: TaskFields): Task;
   updateTask(task: Task, title: string, fields: TaskFields): void;
   deleteTask(state: AppState, taskId: string): void;
-  partitionSidebar(state: AppState, knownSessionIds: Set<string>, runningSessionIds: Set<string>, now: number): SidebarSections;
-  DONE_VISIBILITY_MS: number;
+  partitionSidebar(state: AppState, knownSessionIds: Set<string>, runningSessionIds: Set<string>): SidebarSections;
+  DONE_VISIBLE_LIMIT: number;
   SAVED_STATE_VERSION: number;
   getTaskForSession(tasks: Map<string, Task>, sessionId: string): Task | undefined;
   pruneDeadSessions(state: AppState, sessionIds: Set<string>): void;
@@ -148,7 +149,6 @@ declare const TaskLogic: {
   ): SavedState;
   reconstructFromSaved(saved: SavedState, idMap: Map<string, string>): AppState;
   setTaskStatus(task: Task, status: TaskStatus, now: number): void;
-  isTaskVisible(task: Task, now: number): boolean;
   migrateSavedState(raw: unknown, now: number): SavedState;
   taskBranchName(task: Pick<Task, 'id' | 'title' | 'ticketKey'>): string;
 };

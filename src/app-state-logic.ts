@@ -55,13 +55,12 @@ export interface AppState {
   taskCounter: number;
 }
 
-/** How long a completed task stays visible before it drops out of the default view. */
-export const DONE_VISIBILITY_MS = 24 * 60 * 60 * 1000;
+/** How many completed tasks the sidebar shows, most recently closed first. */
+export const DONE_VISIBLE_LIMIT = 6;
 
 /**
- * Move a task to a new status, maintaining completedAt as the single source of
- * truth for the visibility window. Re-marking an already-done task does not
- * extend its window.
+ * Move a task to a new status. completedAt is the single source of truth for
+ * Done's ordering; re-marking an already-done task does not restamp it.
  */
 export function setTaskStatus(task: Task, status: TaskStatus, now: number): void {
   if (status === 'done') {
@@ -73,17 +72,6 @@ export function setTaskStatus(task: Task, status: TaskStatus, now: number): void
 }
 
 /**
- * Derived visibility — no timers, no mutation. Correct across restarts and sleep.
- * A done task with no completedAt, or one stamped in the future, stays visible
- * rather than silently disappearing.
- */
-export function isTaskVisible(task: Task, now: number): boolean {
-  if (task.status !== 'done') return true;
-  if (task.completedAt === undefined) return true;
-  return now - task.completedAt <= DONE_VISIBILITY_MS;
-}
-
-/**
  * Create a task and register it. Tasks are created empty — sessions are
  * attached afterwards, which is what makes a task a todo item rather than a
  * container for sessions that already exist.
@@ -92,6 +80,8 @@ export interface SidebarSections {
   doing: Task[];
   backlog: Task[];
   done: Task[];
+  /** Completed tasks held back by the cap. Zero when all of them are shown. */
+  doneHidden: number;
   /** Live session ids belonging to no task. */
   loose: string[];
 }
@@ -137,26 +127,34 @@ function ownedSessionIds(state: AppState): Set<string> {
  * Split state into the four sidebar sections, already ordered. The ordering
  * rules live here rather than in render code so they are testable.
  *
+ * Done is capped at DONE_VISIBLE_LIMIT rather than aged out on a clock. Having
+ * closed six newer tasks says more about whether an old one still matters than
+ * any wall-clock window does: a 24h window hid work finished yesterday evening
+ * while keeping a task that happened to close an hour ago, which made the
+ * section useless for "what did I just finish".
+ *
  * `knownSessionIds` is every session the UI holds, including ones whose process
  * has exited — those still need a row so they can be closed. `runningSessionIds`
- * is the subset still alive, and only those exempt a done task from ageing out:
- * an exited session is neither running nor at risk of being stranded, so letting
- * it pin a task in Done would mean completed work never disappears.
+ * is the subset still alive, and a done task holding one is shown past the cap:
+ * hiding it would strand that session, which belongs to a task and so is never
+ * reported as loose either. An exited session is not at risk, so it does not pin.
  */
 export function partitionSidebar(
   state: AppState,
   knownSessionIds: Set<string>,
   runningSessionIds: Set<string>,
-  now: number,
 ): SidebarSections {
   const { doing, backlog, done } = orderedTasks(state);
   const owned = ownedSessionIds(state);
 
+  const visibleDone = done.filter((task, index) =>
+    index < DONE_VISIBLE_LIMIT || task.sessionIds.some(sid => runningSessionIds.has(sid)));
+
   return {
     doing,
     backlog,
-    done: done.filter(task =>
-      isTaskVisible(task, now) || task.sessionIds.some(sid => runningSessionIds.has(sid))),
+    done: visibleDone,
+    doneHidden: done.length - visibleDone.length,
     loose: Array.from(knownSessionIds).filter(sid => !owned.has(sid)),
   };
 }

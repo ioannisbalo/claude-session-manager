@@ -41,6 +41,8 @@ the todo list second-class — the opposite of the point.
 
 Sections give `isTaskVisible` its first consumer: the Done strip shows a task
 only while it is inside the 24h window, so completed work ages out on its own —
+<!-- Superseded 2026-10-28: the window became a cap on the six most recently
+completed tasks. The live-session exemption described here is unchanged. -->
 **except while it still holds live sessions**. A done task whose window lapsed
 with a session still running would vanish from every section, and because
 "loose" means *belongs to no task*, its sessions would not be loose either:

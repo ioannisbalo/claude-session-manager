@@ -92,6 +92,14 @@ export interface Task {
 
 ## Done-task visibility: derived, not scheduled
 
+> **Superseded 2026-10-28.** The 24h window proved impractical in daily use — it
+> hid work finished the previous evening while keeping whatever happened to close
+> an hour ago. `isTaskVisible` and `DONE_VISIBILITY_MS` are gone; `partitionSidebar`
+> now shows the `DONE_VISIBLE_LIMIT` (6) most recently completed tasks and reports
+> the remainder as a count. The running-session exemption below survives unchanged,
+> and so does the principle this section argues for: visibility is derived at render
+> time, never scheduled. The original rule follows for the record.
+
 Done tasks remain visible for 24 hours, expressed as a pure function:
 
 ```ts

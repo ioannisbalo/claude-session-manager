@@ -569,12 +569,20 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
   };
 
   /** Section header row. `createIn` is the status a `+` here would create. */
-  function sectionHeader(label: string, count: number, createIn: TaskStatus | null): HTMLLIElement {
+  // `hidden` > 0 reads as "6 of 11": the cap is visible rather than silently
+  // swallowing completed tasks, which is what the 24h window used to do.
+  function sectionHeader(
+    label: string,
+    count: number,
+    createIn: TaskStatus | null,
+    hidden = 0,
+  ): HTMLLIElement {
     const li = document.createElement('li');
     li.className = 'sidebar-section-header';
+    const countText = count > 0 ? (hidden > 0 ? `${count} of ${count + hidden}` : String(count)) : '';
     li.innerHTML = `
       <span class="section-label">${label}</span>
-      <span class="section-count">${count > 0 ? count : ''}</span>
+      <span class="section-count">${countText}</span>
     `;
     if (createIn) {
       const add = document.createElement('button');
@@ -638,12 +646,12 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
               const head = failures.length === attemptedCount
                 ? `No worktrees were removed. They stay listed on this task, and the branch was kept.`
                 : `Removed ${attemptedCount - failures.length} of ${attemptedCount} worktrees. ${failures.length} could not be removed and ${failures.length === 1 ? 'stays' : 'stay'} listed on this task. The branch was kept.`;
-              // The 24h sentence is load-bearing, not politeness: a done task leaves the sidebar
-              // after DONE_VISIBILITY_MS, and with it the only record of the worktree that
-              // survived. Saying so here is the whole mitigation: there is no other way back
-              // to it from the UI, only `git worktree list` in the repo.
+              // The last sentence is load-bearing, not politeness: Done holds only the most
+              // recent DONE_VISIBLE_LIMIT tasks, and once this one is pushed out so is the only
+              // record of the worktree that survived. Saying so here is the whole mitigation:
+              // there is no other way back to it from the UI, only `git worktree list`.
               const remedy = 'To retry: commit or stash the changes, then reopen the task with \u21A9 and mark it done again. ' +
-                'A done task disappears from the list after 24 hours, so do this soon.';
+                'Done keeps only the six most recently completed tasks, so do this before this one drops off.';
               showNotice(`${head}\n${kept}\n\n${remedy}`, 'warn', 0);
             }
           } finally {
@@ -841,8 +849,9 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     tasks: Task[],
     createIn: TaskStatus | null,
     collapsed: boolean,
+    hidden = 0,
   ): void {
-    const header = sectionHeader(label, tasks.length, createIn);
+    const header = sectionHeader(label, tasks.length, createIn, hidden);
     if (createIn === 'backlog') {
       header.classList.add('collapsible');
       header.addEventListener('click', (e: MouseEvent) => {
@@ -894,7 +903,9 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     appendSection(list, 'Doing', sections.doing, 'doing', false);
     appendSection(list, 'Backlog', sections.backlog, 'backlog', backlogCollapsed);
-    if (sections.done.length > 0) appendSection(list, 'Done', sections.done, 'done', false);
+    if (sections.done.length > 0) {
+      appendSection(list, 'Done', sections.done, 'done', false, sections.doneHidden);
+    }
 
     if (sections.loose.length > 0) {
       list.appendChild(sectionHeader('Loose sessions', sections.loose.length, null));

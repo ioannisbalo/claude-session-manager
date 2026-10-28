@@ -26,10 +26,11 @@ findings were fixed before merge.
   next attempt stops with "already exists and is not a worktree of this task" and
   offers `git worktree remove`. Distinguishing an app-owned registration from a
   stranger's directory needs porcelain parsing; the spec keeps those cases distinct.
-- **A surviving (refused) worktree becomes unreachable** once a done task leaves the
-  sidebar after 24h, if all of that task's sessions are also gone. The failure
-  notice's "do this soon" sentence is the only mitigation — it is load-bearing and
-  marked as such in the code.
+- **A surviving (refused) worktree becomes unreachable** once a done task is pushed
+  out of the Done section by six newer completions, if all of that task's sessions
+  are also gone. The failure notice's closing sentence is the only mitigation — it
+  is load-bearing and marked as such in the code. (Originally the 24h window; the
+  cap replaced it on 2026-10-28, which changes when this bites, not whether.)
 - **`git fetch` runs on the reuse path** where its result is discarded. A wasted
   round-trip, not a correctness problem; the spec requires a fetch every time.
 - **Removal prunes repo-wide**, so it also clears other tasks' already-broken
