@@ -5,6 +5,8 @@ import path from 'path';
 import SessionManager from './src/session-manager';
 import NotificationService from './src/notification';
 import { createTaskWorktrees, removeTaskWorktrees, worktreeRoot, WorktreeError } from './src/worktree';
+import { checkoutTaskBranches } from './src/branch';
+import { createSymlinkWorkspace, removeWorkspace, workspaceRoot } from './src/workspace';
 import type { TaskWorktree } from './src/app-state-logic';
 
 const STATE_FILE = 'session-state.json';
@@ -264,6 +266,47 @@ function createWindow(): void {
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       return list.map(worktree => ({ worktree, reason }));
+    }
+  });
+
+  // The in-place path: branch the user's real checkouts. Synchronous like worktree:create, and
+  // for the same reason — the git work blocks the main process and the renderer shows a notice
+  // first. Returns a union rather than throwing, because an Error crossing IPC loses its type.
+  ipcMain.handle('branch:checkout', (
+    _event: IpcMainInvokeEvent, repos: string[], branch: string,
+  ): { ok: true; switched: unknown[]; warnings: string[] } | { ok: false; error: string } => {
+    try {
+      const { switched, warnings } = checkoutTaskBranches({ repos: repos ?? [], branch });
+      return { ok: true, switched, warnings };
+    } catch (err) {
+      if (err instanceof WorktreeError) return { ok: false, error: err.message };
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('workspace:create', (
+    _event: IpcMainInvokeEvent, taskId: string, branch: string, repos: string[],
+  ): { ok: true; path: string; links: unknown[] } | { ok: false; error: string } => {
+    try {
+      const { path: wsPath, links } = createSymlinkWorkspace({
+        repos: repos ?? [], root: workspaceRoot(), taskId, branch,
+      });
+      return { ok: true, path: wsPath, links };
+    } catch (err) {
+      if (err instanceof WorktreeError) return { ok: false, error: err.message };
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // Never throws: a workspace that cannot be read is already gone as far as the task is concerned.
+  ipcMain.handle('workspace:remove', (
+    _event: IpcMainInvokeEvent, workspacePath: string,
+  ): { removed: string[]; leftovers: string[] } => {
+    if (!workspacePath) return { removed: [], leftovers: [] };
+    try {
+      return removeWorkspace(workspacePath);
+    } catch {
+      return { removed: [], leftovers: [workspacePath] };
     }
   });
 

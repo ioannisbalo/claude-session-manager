@@ -54,6 +54,13 @@
       <label>Repos</label>
       <ul id="task-modal-repos" class="task-modal-list"></ul>
       <button id="task-modal-add-repo" type="button" class="task-modal-add">Add…</button>
+      <label class="task-modal-check" for="task-modal-worktree">
+        <input id="task-modal-worktree" type="checkbox">
+        <span>Separate worktree per repo</span>
+      </label>
+      <p class="task-modal-hint">Off: branches your real checkout, so its venv and IDE setup
+      are already there. On: a second checkout per repo, which needs its dependencies and IDE
+      configured again.</p>
 
       <label>Links</label>
       <ul id="task-modal-links" class="task-modal-list"></ul>

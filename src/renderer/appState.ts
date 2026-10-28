@@ -137,6 +137,26 @@ function createTaskWorktreesFor(task: Task): Promise<WorktreeResult> {
  * task.worktrees only the ones that were removed; the failures stay recorded so a later
  * cleanup can still find them. Returns the failures for display.
  */
+/**
+ * Unlink the task's assembled workspace and forget it.
+ *
+ * Quiet and unconditional, unlike worktree removal: the workspace holds only symlinks, so there
+ * is nothing to confirm and nothing that can be lost. The BRANCHES are deliberately left alone —
+ * they live in the user's own checkout and may hold unpushed work, so deleting them is not this
+ * app's call, and the branch the user is standing on could not be deleted anyway.
+ */
+async function releaseTaskWorkspace(task: Task): Promise<string[]> {
+  if (!task.workspacePath) return [];
+  let leftovers: string[] = [];
+  try {
+    leftovers = (await window.api.removeWorkspace(task.workspacePath)).leftovers;
+  } catch {
+    leftovers = [task.workspacePath]; // the directory stays; say so rather than lose the path
+  }
+  delete task.workspacePath;
+  return leftovers;
+}
+
 async function removeTaskWorktreesFor(task: Task): Promise<WorktreeRemovalFailure[]> {
   const attempted = [...(task.worktrees ?? [])]; // a snapshot, not the live array
   if (attempted.length === 0) return [];

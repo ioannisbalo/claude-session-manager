@@ -40,6 +40,12 @@ contextBridge.exposeInMainWorld('api', {
   createWorktrees: (taskId: string, branch: string, repos: string[], existing: unknown[]): Promise<unknown> =>
     ipcRenderer.invoke('worktree:create', taskId, branch, repos, existing),
   removeWorktrees: (worktrees: unknown[]): Promise<unknown> => ipcRenderer.invoke('worktree:remove', worktrees),
+  checkoutBranches: (repos: string[], branch: string): Promise<unknown> =>
+    ipcRenderer.invoke('branch:checkout', repos, branch),
+  assembleWorkspace: (taskId: string, branch: string, repos: string[]): Promise<unknown> =>
+    ipcRenderer.invoke('workspace:create', taskId, branch, repos),
+  removeWorkspace: (workspacePath: string): Promise<unknown> =>
+    ipcRenderer.invoke('workspace:remove', workspacePath),
   saveState: (state: string): Promise<void> => ipcRenderer.invoke('state:save', state),
   loadState: (): Promise<string | null> => ipcRenderer.invoke('state:load'),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),

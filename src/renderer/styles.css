@@ -622,6 +622,25 @@ html, body {
   cursor: pointer;
 }
 
+/* The worktree flag sits under Repos, since it only changes what happens to those. */
+#task-modal .task-modal-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+#task-modal .task-modal-check input { margin: 0; cursor: pointer; }
+
+#task-modal .task-modal-hint {
+  margin: 4px 0 0 22px;
+  font-size: 11px;
+  line-height: 1.45;
+  opacity: 0.65;
+}
+
 #task-modal #task-modal-link-input.invalid { border-color: var(--red, #f38ba8); }
 
 /* Secondary row controls appear on hover only; the status button stays, since

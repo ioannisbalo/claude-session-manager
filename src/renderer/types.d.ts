@@ -56,6 +56,9 @@ interface ElectronAPI {
   createSessionAt(cwd: string, options?: { continue?: boolean }): Promise<SessionInfo | null>;
   removeWorktrees(worktrees: TaskWorktree[]): Promise<WorktreeRemovalFailure[]>;
   createWorktrees(taskId: string, branch: string, repos: string[], existing: TaskWorktree[]): Promise<WorktreeResult>;
+  checkoutBranches(repos: string[], branch: string): Promise<CheckoutResponse>;
+  assembleWorkspace(taskId: string, branch: string, repos: string[]): Promise<WorkspaceResponse>;
+  removeWorkspace(workspacePath: string): Promise<{ removed: string[]; leftovers: string[] }>;
   saveState(state: string): Promise<void>;
   loadState(): Promise<string | null>;
   getPathForFile(file: File): string;
@@ -86,12 +89,24 @@ type WorktreeResult =
 /** A worktree that could not be removed, with git's own explanation. */
 interface WorktreeRemovalFailure { worktree: TaskWorktree; reason: string }
 
+/** A repo put on the task's branch in its own checkout. */
+interface SwitchedRepo { repo: string; from: string; to: string; created: boolean }
+
+type CheckoutResponse =
+  | { ok: true; switched: SwitchedRepo[]; warnings: string[] }
+  | { ok: false; error: string };
+
+type WorkspaceResponse =
+  | { ok: true; path: string; links: Array<{ repo: string; link: string }> }
+  | { ok: false; error: string };
+
 interface TaskFields {
   description?: string;
   type?: TaskType;
   repos?: string[];
   links?: string[];
   ticketKey?: string;
+  useWorktree?: boolean;
 }
 
 interface Task {
@@ -108,6 +123,8 @@ interface Task {
   links?: string[];
   ticketKey?: string;
   worktrees?: TaskWorktree[];
+  useWorktree?: boolean;
+  workspacePath?: string;
 }
 
 interface AppState {
@@ -149,6 +166,9 @@ declare const TaskLogic: {
   ): SavedState;
   reconstructFromSaved(saved: SavedState, idMap: Map<string, string>): AppState;
   setTaskStatus(task: Task, status: TaskStatus, now: number): void;
+  taskHoldingRepoInPlace(
+    state: AppState, task: Task, runningSessionIds: Set<string>,
+  ): { other: Task; repo: string } | undefined;
   migrateSavedState(raw: unknown, now: number): SavedState;
   taskBranchName(task: Pick<Task, 'id' | 'title' | 'ticketKey'>): string;
 };

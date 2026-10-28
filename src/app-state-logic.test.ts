@@ -13,6 +13,7 @@ import {
   reconstructFromSaved,
   setTaskStatus,
   DONE_VISIBLE_LIMIT,
+  taskHoldingRepoInPlace,
   migrateSavedState,
   SAVED_STATE_VERSION,
   createTask,
@@ -305,6 +306,116 @@ describe('app-state-logic', () => {
       setTaskStatus(task, 'done', 1000);
       setTaskStatus(task, 'done', 5000);
       expect(task.completedAt).toBe(1000);
+    });
+  });
+
+  describe('useWorktree', () => {
+    it('is absent by default rather than stored as false', () => {
+      const state = createState();
+      const task = createTask(state, 'plain', 'backlog', 0);
+      expect('useWorktree' in task).toBe(false);
+    });
+
+    it('is stored only when opted into', () => {
+      const state = createState();
+      expect(createTask(state, 'wt', 'backlog', 0, { useWorktree: true }).useWorktree).toBe(true);
+    });
+
+    it('is cleared by an update that turns it off', () => {
+      const state = createState();
+      const task = createTask(state, 'wt', 'backlog', 0, { useWorktree: true });
+
+      updateTask(task, 'wt', { useWorktree: false });
+
+      expect('useWorktree' in task).toBe(false);
+    });
+
+    it('survives a save/load round trip', () => {
+      const raw = { version: 2, taskCounter: 1, sessions: [], tasks: [
+        { id: 'task-1', title: 't', status: 'doing', sessionIds: [], collapsed: false,
+          createdAt: 0, useWorktree: true, workspacePath: '/ws/task-1-b' },
+      ] };
+      const [task] = migrateSavedState(raw, 0).tasks;
+      expect(task.useWorktree).toBe(true);
+      expect(task.workspacePath).toBe('/ws/task-1-b');
+    });
+
+    it('ignores a non-boolean useWorktree in a hand-edited file', () => {
+      const raw = { version: 2, taskCounter: 1, sessions: [], tasks: [
+        { id: 'task-1', title: 't', status: 'doing', sessionIds: [], collapsed: false,
+          createdAt: 0, useWorktree: 'yes' },
+      ] };
+      expect('useWorktree' in migrateSavedState(raw, 0).tasks[0]).toBe(false);
+    });
+  });
+
+  describe('taskHoldingRepoInPlace', () => {
+    function taskWith(state: AppState, title: string, repos: string[], opts: {
+      sessions?: string[]; status?: TaskStatus; useWorktree?: boolean;
+    } = {}): Task {
+      const task = createTask(state, title, opts.status ?? 'doing', 0,
+        { repos, ...(opts.useWorktree ? { useWorktree: true } : {}) });
+      task.sessionIds = opts.sessions ?? [];
+      return task;
+    }
+
+    it('finds another in-place task with a running session on the same repo', () => {
+      const state = createState();
+      const holder = taskWith(state, 'holder', ['/repos/bpas'], { sessions: ['s1'] });
+      const mine = taskWith(state, 'mine', ['/repos/bpas']);
+
+      const clash = taskHoldingRepoInPlace(state, mine, new Set(['s1']));
+
+      expect(clash?.other.id).toBe(holder.id);
+      expect(clash?.repo).toBe('/repos/bpas');
+    });
+
+    it('ignores a task whose session has exited', () => {
+      const state = createState();
+      taskWith(state, 'holder', ['/repos/bpas'], { sessions: ['s1'] });
+      const mine = taskWith(state, 'mine', ['/repos/bpas']);
+
+      // The branch still exists; switching away from it loses nothing.
+      expect(taskHoldingRepoInPlace(state, mine, new Set())).toBeUndefined();
+    });
+
+    it('ignores a worktree task, which has its own checkout', () => {
+      const state = createState();
+      taskWith(state, 'holder', ['/repos/bpas'], { sessions: ['s1'], useWorktree: true });
+      const mine = taskWith(state, 'mine', ['/repos/bpas']);
+
+      expect(taskHoldingRepoInPlace(state, mine, new Set(['s1']))).toBeUndefined();
+    });
+
+    it('ignores a done task', () => {
+      const state = createState();
+      taskWith(state, 'holder', ['/repos/bpas'], { sessions: ['s1'], status: 'done' });
+      const mine = taskWith(state, 'mine', ['/repos/bpas']);
+
+      expect(taskHoldingRepoInPlace(state, mine, new Set(['s1']))).toBeUndefined();
+    });
+
+    it('ignores tasks with no repo in common', () => {
+      const state = createState();
+      taskWith(state, 'holder', ['/repos/other'], { sessions: ['s1'] });
+      const mine = taskWith(state, 'mine', ['/repos/bpas']);
+
+      expect(taskHoldingRepoInPlace(state, mine, new Set(['s1']))).toBeUndefined();
+    });
+
+    it('never reports the task against itself', () => {
+      const state = createState();
+      const mine = taskWith(state, 'mine', ['/repos/bpas'], { sessions: ['s1'] });
+
+      expect(taskHoldingRepoInPlace(state, mine, new Set(['s1']))).toBeUndefined();
+    });
+
+    it('is undefined for a task with no repos', () => {
+      const state = createState();
+      taskWith(state, 'holder', ['/repos/bpas'], { sessions: ['s1'] });
+      const mine = taskWith(state, 'mine', []);
+
+      expect(taskHoldingRepoInPlace(state, mine, new Set(['s1']))).toBeUndefined();
     });
   });
 

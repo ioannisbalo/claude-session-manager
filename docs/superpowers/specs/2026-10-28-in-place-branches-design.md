@@ -23,6 +23,20 @@ Measured against the real repos after one day of use:
 Isolation only pays when something is contended. The rest of the time an
 in-place branch costs seconds and everything already works.
 
+But worktrees were delivering two things, not one, and only the second is
+expensive:
+
+1. **An assembled workspace** — every repo a task needs under one root, wherever
+   it really lives on disk, so a single session sees all of them. Cheap, and
+   valuable on every multi-repo task.
+2. **A second checkout** — the part that costs a dependency install and an IDE
+   setup per repo.
+
+An earlier draft of this spec dropped both, and tried to recover (1) by opening
+the session at the repos' deepest common parent. That fails outright when they
+do not share one, which is already true of this user's repos. So (1) is kept
+for every task and only (2) becomes optional.
+
 ## The rule
 
 `useWorktree` is a per-task boolean, set by the user at creation, **default
@@ -38,9 +52,26 @@ decision the user should make, not discover.
 Automatic detection is kept. Automatic *action* is not: a detected conflict
 blocks and names what it found, and the user decides.
 
+## The workspace, on both paths
+
+A task with more than one repo gets `~/.claude-session-manager/workspaces/<task>/`
+and the session opens there. What is inside depends on the flag: real worktrees
+when it is on, **symlinks to the real checkouts** when it is off. The link target
+is the configured project, so its venv, `.idea` and local config are simply
+present, and the IDE goes on opening the real path and never sees the workspace.
+
+A task with exactly **one** repo opens directly in that checkout — its worktree
+when the flag is on, the real checkout when it is off. A workspace directory
+holding a single link buys nothing.
+
+Removing a workspace unlinks and never follows. `fs.rm` on a symlink unlinks it
+rather than recursing, so the hazards are specifically resolving the path first
+or appending a trailing slash; both are pinned by tests. Anything in the
+directory that is not a symlink is left alone and reported.
+
 ## `useWorktree: true`
 
-Exactly Phase 3, unchanged.
+Exactly Phase 3, plus the single-repo rule above.
 
 ## `useWorktree: false` (the default)
 
@@ -73,20 +104,26 @@ git refusing because the branch is checked out in another worktree is the
 expected case — every repo already switched is returned to the branch it was
 on, and no session starts.
 
-## Where the session opens
-
-The deepest directory that has **every** repo as a direct child; the repo
-itself when there is one; the first repo when they do not share a parent. This
-matches the user's stated multi-repo habit of working from the parent directory.
-
 ## Cleanup on done
 
-Worktree tasks: unchanged from Phase 3.
+Worktree tasks: unchanged from Phase 3, plus the workspace.
 
-In-place tasks: **nothing**. The branch lives in the user's own checkout and
-may hold unpushed work; deleting it is not this app's call, and the branch the
-user is standing on cannot be deleted anyway. Marking an in-place task done
-leaves git untouched.
+In-place tasks: the workspace is unlinked, and **git is not touched at all**.
+The branch lives in the user's own checkout and may hold unpushed work, so
+deleting it is not this app's call — and the branch the user is standing on
+could not be deleted anyway. Unlinking needs no confirmation because it can
+destroy nothing.
+
+## Known: the sandbox applies to both paths
+
+A linked worktree's `.git` is a pointer file into the main repository, so git
+metadata writes land outside the session's directory. A write through a symlink
+resolves to the real checkout, which is also outside it. With the default
+`write.allowOnly: ["."]` sandbox, a session rooted at either kind of workspace
+can edit files but cannot commit.
+
+This is not architectural and neither path escapes it. The fix is to allow
+writes to the project roots once, which the user wants anyway.
 
 ## Not in this change
 

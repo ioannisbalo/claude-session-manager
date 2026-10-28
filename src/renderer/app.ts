@@ -337,6 +337,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
   const modalRepoList = document.getElementById('task-modal-repos') as HTMLUListElement;
   const modalLinkList = document.getElementById('task-modal-links') as HTMLUListElement;
   const modalLinkInput = document.getElementById('task-modal-link-input') as HTMLInputElement;
+  const modalWorktree = document.getElementById('task-modal-worktree') as HTMLInputElement;
 
   let modalRepos: string[] = [];
   let modalLinks: string[] = [];
@@ -392,6 +393,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     modalDescription.value = task?.description ?? '';
     modalType.value = task?.type ?? '';
     modalTicket.value = task?.ticketKey ?? '';
+    modalWorktree.checked = task?.useWorktree === true;
     // Absent means empty: a task saved before these fields existed has neither.
     modalRepos = [...(task?.repos ?? [])];
     modalLinks = [...(task?.links ?? [])];
@@ -468,6 +470,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         ...(ticketKey !== '' ? { ticketKey } : {}),
         ...(modalRepos.length > 0 ? { repos: [...modalRepos] } : {}),
         ...(modalLinks.length > 0 ? { links: [...modalLinks] } : {}),
+        ...(modalWorktree.checked ? { useWorktree: true } : {}),
       });
       if (modalCreateStatus === 'backlog') expandBacklog();
     } else {
@@ -478,6 +481,8 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         ...(ticketKey !== '' ? { ticketKey } : {}),
         ...(modalRepos.length > 0 ? { repos: [...modalRepos] } : {}),
         ...(modalLinks.length > 0 ? { links: [...modalLinks] } : {}),
+        // Always sent, so clearing the box turns the flag off rather than leaving it set.
+        useWorktree: modalWorktree.checked,
       });
     }
 
@@ -628,6 +633,31 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       e.stopPropagation();
       // State-based guard: a re-render replaces this button, so a DOM flag would not survive.
       if (taskOpsInFlight.has(task.id)) return;
+      // The in-place case: unlinking a workspace cannot fail in a way worth a dialog, so this
+      // advances the task and says what it did, with no confirmation and no branch touched.
+      if (task.status === 'doing' && task.workspacePath && !task.worktrees?.length) {
+        taskOpsInFlight.add(task.id);
+        void (async () => {
+          try {
+            const leftovers = await releaseTaskWorkspace(task);
+            if (task.status === 'doing') advanceTaskStatus(task);
+            renderSidebar();
+            scheduleSave();
+            if (leftovers.length === 0) {
+              showNotice('Workspace removed. Your branches and checkouts were not touched.', 'info', 6000);
+            } else {
+              showNotice(
+                'Workspace links removed, but these were left in place because they are not links:\n' +
+                leftovers.join('\n') + '\n\nYour branches and checkouts were not touched.',
+                'warn', 0,
+              );
+            }
+          } finally {
+            taskOpsInFlight.delete(task.id);
+          }
+        })();
+        return;
+      }
       // Only the transition to done touches worktrees; every other advance is unchanged.
       if (task.status === 'doing' && task.worktrees?.length) {
         taskOpsInFlight.add(task.id);
@@ -635,6 +665,8 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
           try {
             const attemptedCount = task.worktrees!.length;
             const failures = await removeTaskWorktreesFor(task);
+            // A task switched from in-place to worktrees can still carry the older workspace.
+            await releaseTaskWorkspace(task);
             // Re-check so a stale continuation can never advance a second time.
             if (task.status === 'doing') advanceTaskStatus(task);
             renderSidebar();
@@ -677,9 +709,25 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       if (taskOpsInFlight.has(task.id)) return;
       const count = task.worktrees?.length ?? 0;
       if (count === 0) {
-        removeTask(task.id);
-        renderSidebar();
-        scheduleSave();
+        if (!task.workspacePath) {
+          removeTask(task.id);
+          renderSidebar();
+          scheduleSave();
+          return;
+        }
+        // Only symlinks to remove, so this needs no confirmation — but it must still happen
+        // before the task goes, or the workspace directory is orphaned with nothing naming it.
+        taskOpsInFlight.add(task.id);
+        void (async () => {
+          try {
+            await releaseTaskWorkspace(task);
+            removeTask(task.id);
+            renderSidebar();
+            scheduleSave();
+          } finally {
+            taskOpsInFlight.delete(task.id);
+          }
+        })();
         return;
       }
       // Deleting the task deletes the only record of these worktrees, so they come out first —
@@ -696,6 +744,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         try {
           const failures = await removeTaskWorktreesFor(task);
           if (failures.length === 0) {
+            await releaseTaskWorkspace(task);
             removeTask(task.id);
             showNotice(`Deleted "${task.title}" and removed ${count} worktree${plural}. The branch was kept.`, 'info', 6000);
           } else {
@@ -716,6 +765,149 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       })();
     });
 
+  /**
+   * Both paths return the directory the session opens in, or null having already shown why.
+   *
+   * One repo opens directly in its checkout; several open in an assembled root. That rule is the
+   * same for worktrees and in-place branches, so there is only one thing to remember.
+   */
+  function sessionRootFor(task: Task, roots: string[], assembled: string): string {
+    return roots.length === 1 ? roots[0] : assembled;
+  }
+
+  /** The branch-name clash both paths share: two tasks that would want one branch. */
+  function reportBranchClash(task: Task): boolean {
+    const clash = otherTaskWithSameBranch(task);
+    if (!clash) return false;
+    showNotice(
+      `"${task.title}" and "${clash.title}" both want the branch "${TaskLogic.taskBranchName(task)}". ` +
+      'Nothing was changed and no session was started. Set a ticketKey on one of them, ' +
+      'or change its title, so the two branch names differ.',
+      'error', 0,
+    );
+    return true;
+  }
+
+  /** Lets the notice paint before git blocks the main process. */
+  function yieldToPaint(): Promise<void> {
+    return new Promise<void>(r => requestAnimationFrame(() => setTimeout(r, 0)));
+  }
+
+  async function prepareWorktreeRoot(task: Task): Promise<string | null> {
+    if (reportBranchClash(task)) return null;
+    showNotice('Creating worktrees\u2026 this can take a few seconds', 'info', 0);
+    await yieldToPaint();
+
+    let result: WorktreeResult;
+    try {
+      result = await createTaskWorktreesFor(task);
+    } catch (err) {
+      result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!result.ok) {
+      // No session, and task.worktrees is untouched. Rollback removes what this attempt
+      // created; a branch git created before failing survives, and is simply reused by the
+      // next attempt — so there is nothing here for the user to delete by hand.
+      showNotice(
+        `Could not create worktrees. No session was started.\n${result.error}` +
+        (result.error.includes('could not clean up:')
+          ? '\nA worktree left behind is named above. It is not recorded on the task, so + will keep ' +
+            'refusing that path: commit or stash its changes and run git worktree remove on it.'
+          : ''),
+        'error', 0,
+      );
+      return null;
+    }
+    if (result.worktrees.length === 0) {
+      // Only reachable if the repo list emptied between the check above and the call.
+      showNotice('This task has no repositories, so there was nowhere to create a worktree.', 'error', 0);
+      return null;
+    }
+
+    const returned = result.worktrees;
+    const kept = (task.worktrees ?? []).filter(w => !returned.some(r => r.repo === w.repo && r.branch === w.branch));
+    task.worktrees = [...kept, ...returned];
+    scheduleSave(); // true as soon as the IPC returned, whatever happens to the session
+
+    if (result.warnings.length > 0) showNotice(result.warnings.join('\n'), 'warn', 0);
+    else hideNotice();
+
+    // The task root is the parent of a returned worktree, never rebuilt: directory names
+    // are disambiguated when two repos share a basename.
+    const assembled = returned[0].path.replace(/\/[^/]+\/?$/, '');
+    return sessionRootFor(task, returned.map(w => w.path), assembled);
+  }
+
+  /**
+   * The default path: branch the user's REAL checkouts, then assemble a workspace of symlinks
+   * so one session sees every repo. Nothing here copies or rebuilds an environment — the link
+   * target is the checkout the user already has configured.
+   */
+  async function prepareInPlaceRoot(task: Task): Promise<string | null> {
+    const repos = task.repos ?? [];
+
+    // Detection is automatic, the action is not: switching this repo under a running session
+    // would pull the ground out from under it, so say so and let the user decide.
+    const held = TaskLogic.taskHoldingRepoInPlace(appState, task, runningSessionIds());
+    if (held) {
+      showNotice(
+        `${directoryName(held.repo)} is in use by "${held.other.title}", which has a session running in it. ` +
+        'Nothing was changed and no session was started. Finish that task, close its session, ' +
+        'or tick "Separate worktree per repo" on this one.',
+        'error', 0,
+      );
+      return null;
+    }
+    if (reportBranchClash(task)) return null;
+
+    showNotice('Switching branches\u2026 this can take a few seconds', 'info', 0);
+    await yieldToPaint();
+
+    let result: CheckoutResponse;
+    try {
+      result = await window.api.checkoutBranches(repos, TaskLogic.taskBranchName(task));
+    } catch (err) {
+      result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!result.ok) {
+      showNotice(
+        'Could not switch every repository to this task\u2019s branch, so none were changed and ' +
+        `no session was started.\n${result.error}`,
+        'error', 0,
+      );
+      return null;
+    }
+
+    if (repos.length === 1) {
+      if (result.warnings.length > 0) showNotice(result.warnings.join('\n'), 'warn', 0);
+      else hideNotice();
+      return repos[0];
+    }
+
+    let assembled: WorkspaceResponse;
+    try {
+      assembled = await window.api.assembleWorkspace(task.id, TaskLogic.taskBranchName(task), repos);
+    } catch (err) {
+      assembled = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!assembled.ok) {
+      // The branches are switched and stay switched: they are the user's own checkouts on their
+      // own branch, which is a perfectly good state to be left in, not something to undo.
+      showNotice(
+        `The repositories are on "${TaskLogic.taskBranchName(task)}", but the workspace that puts them ` +
+        `under one directory could not be assembled, so no session was started.\n${assembled.error}`,
+        'error', 0,
+      );
+      return null;
+    }
+
+    task.workspacePath = assembled.path;
+    scheduleSave();
+    if (result.warnings.length > 0) showNotice(result.warnings.join('\n'), 'warn', 0);
+    else hideNotice();
+    return sessionRootFor(task, repos, assembled.path);
+  }
+
     (header.querySelector('.task-session-btn') as HTMLElement).addEventListener('click', async (e: MouseEvent) => {
       e.stopPropagation();
       const guarded = !!task.repos?.length;
@@ -724,83 +916,37 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         taskOpsInFlight.add(task.id);
       }
       try {
-      let session: SessionInfo | null;
-      if (!task.repos?.length) {
-        hideNotice(); // a previous task's failure must not sit beside a session that just opened
-        session = await window.api.createSession();
-      } else {
-        // The one collision the spec worries about: two tasks whose titles slugify to the same
-        // branch. It is decidable from the task list, so it is decided here, before any git
-        // runs, and it is the reason worktree.ts can treat an existing branch as this task's.
-        const clash = otherTaskWithSameBranch(task);
-        if (clash) {
-          showNotice(
-            `"${task.title}" and "${clash.title}" both want the branch "${TaskLogic.taskBranchName(task)}". ` +
-            'No worktrees were created and no session was started. Set a ticketKey on one of them, ' +
-            'or change its title, so the two branch names differ.',
-            'error', 0,
-          );
-          return;
+        let session: SessionInfo | null;
+        if (!task.repos?.length) {
+          hideNotice(); // a previous task's failure must not sit beside a session that just opened
+          session = await window.api.createSession();
+        } else {
+          const root = task.useWorktree
+            ? await prepareWorktreeRoot(task)
+            : await prepareInPlaceRoot(task);
+          if (root === null) return; // the preparer has already explained why
+          let spawnError = '';
+          try {
+            session = await window.api.createSessionAt(root);
+          } catch (err) {
+            session = null;
+            spawnError = err instanceof Error ? err.message : String(err);
+          }
+          if (!session) {
+            showNotice(
+              `Everything is ready at ${root} but the session could not be started. Press + again to retry.` +
+              (spawnError ? `\n${spawnError}` : ''),
+              'error', 0,
+            );
+            return;
+          }
         }
-        showNotice('Creating worktrees\u2026 this can take a few seconds', 'info', 0);
-        // The git calls block the main process, so let the notice paint before they start.
-        await new Promise<void>(r => requestAnimationFrame(() => setTimeout(r, 0)));
-        let result: WorktreeResult;
-        try {
-          result = await createTaskWorktreesFor(task);
-        } catch (err) {
-          result = { ok: false, error: err instanceof Error ? err.message : String(err) };
-        }
-        if (!result.ok) {
-          // No session, and task.worktrees is untouched. Rollback removes what this attempt
-          // created; a branch git created before failing survives, and is simply reused by the
-          // next attempt — so there is nothing here for the user to delete by hand.
-          showNotice(
-            `Could not create worktrees. No session was started.\n${result.error}` +
-            (result.error.includes('could not clean up:')
-              ? '\nA worktree left behind is named above. It is not recorded on the task, so + will keep ' +
-                'refusing that path: commit or stash its changes and run git worktree remove on it.'
-              : ''),
-            'error', 0,
-          );
-          return;
-        }
-        if (result.worktrees.length === 0) {
-          // Only reachable if the repo list emptied between the check above and the call.
-          showNotice('This task has no repositories, so there was nowhere to create a worktree.', 'error', 0);
-          return;
-        }
-        // The task root is the parent of a returned worktree, never rebuilt: directory names
-        // are disambiguated when two repos share a basename.
-        const root = result.worktrees[0].path.replace(/\/[^/]+\/?$/, '');
-        const returned = result.worktrees;
-        const kept = (task.worktrees ?? []).filter(w => !returned.some(r => r.repo === w.repo && r.branch === w.branch));
-        task.worktrees = [...kept, ...returned];
-        scheduleSave(); // true as soon as the IPC returned, whatever happens to the session
-        let spawnError = '';
-        try {
-          session = await window.api.createSessionAt(root);
-        } catch (err) {
-          session = null;
-          spawnError = err instanceof Error ? err.message : String(err);
-        }
-        if (!session) {
-          showNotice(
-            `Worktrees were created at ${root} but the session could not be started. Press + again to retry.` +
-            (spawnError ? `\n${spawnError}` : ''),
-            'error', 0,
-          );
-          return;
-        }
-        if (result.warnings.length > 0) showNotice(result.warnings.join('\n'), 'warn', 0);
-        else hideNotice();
-      }
-      if (!session) return;
-      sessions.set(session.id, session);
-      attachSessionToTask(session.id, task.id);
-      renderSidebar();
-      scheduleSave();
-      switchToSession(session.id);
+        if (!session) return;
+        sessions.set(session.id, session);
+        attachSessionToTask(session.id, task.id);
+        renderSidebar();
+        scheduleSave();
+        switchToSession(session.id);
       } finally {
         if (guarded) taskOpsInFlight.delete(task.id);
       }

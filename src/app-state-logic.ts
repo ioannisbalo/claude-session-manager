@@ -14,6 +14,12 @@ export interface TaskFields {
   repos?: string[];
   links?: string[];
   ticketKey?: string;
+  /**
+   * Opt in to a second checkout per repo. Absent/false means the task branches the real
+   * checkout in place and assembles its workspace from symlinks, which costs seconds instead
+   * of a dependency install and an IDE setup per repo. Never inferred — see the 2026-10-28 spec.
+   */
+  useWorktree?: boolean;
 }
 
 /** A git worktree a task has checked out, one per repo. */
@@ -33,6 +39,9 @@ export interface Task {
   links?: string[];
   ticketKey?: string;
   worktrees?: TaskWorktree[];
+  useWorktree?: boolean;
+  /** The assembled symlink workspace, recorded so it can be removed when the task is done. */
+  workspacePath?: string;
 }
 
 export interface SessionData {
@@ -160,6 +169,34 @@ export function partitionSidebar(
 }
 
 /**
+ * The other task currently holding one of `task`'s repos checked out in place, if any.
+ *
+ * Only an in-place task contends: a worktree task has its own checkout and shares nothing. Only a
+ * task with a RUNNING session contends: a branch left behind by a finished session loses nothing
+ * when another task switches away from it, because the branch itself still exists.
+ *
+ * Detection is automatic; the action is not. The caller reports this and stops — it never picks
+ * the worktree path on the user's behalf, because that path costs a dependency install and an
+ * IDE setup, which is a decision the user makes.
+ */
+export function taskHoldingRepoInPlace(
+  state: AppState,
+  task: Task,
+  runningSessionIds: Set<string>,
+): { other: Task; repo: string } | undefined {
+  const wanted = new Set(task.repos ?? []);
+  if (wanted.size === 0) return undefined;
+
+  for (const other of state.tasks.values()) {
+    if (other.id === task.id || other.status === 'done' || other.useWorktree) continue;
+    if (!other.sessionIds.some(sid => runningSessionIds.has(sid))) continue;
+    const shared = (other.repos ?? []).find(repo => wanted.has(repo));
+    if (shared !== undefined) return { other, repo: shared };
+  }
+  return undefined;
+}
+
+/**
  * Create a task and register it. Tasks are created empty — sessions are
  * attached afterwards, which is what makes a task a todo item rather than a
  * container for sessions that already exist.
@@ -187,6 +224,7 @@ export function createTask(
   if (fields.repos !== undefined) task.repos = fields.repos;
   if (fields.links !== undefined) task.links = fields.links;
   if (fields.ticketKey !== undefined) task.ticketKey = fields.ticketKey;
+  if (fields.useWorktree) task.useWorktree = true; // false is the default, so it is never stored
 
   state.tasks.set(task.id, task);
   return task;
@@ -216,6 +254,9 @@ export function updateTask(task: Task, title: string, fields: TaskFields): void 
   applyOptionalField(task, 'repos', fields.repos);
   applyOptionalField(task, 'links', fields.links);
   applyOptionalField(task, 'ticketKey', fields.ticketKey);
+  // Absent means absent: storing `false` would be an empty key for the default.
+  if (fields.useWorktree) task.useWorktree = true;
+  else delete task.useWorktree;
 }
 
 /**
@@ -425,6 +466,10 @@ function toTask(raw: Record<string, unknown>, title: unknown, now: number): Task
   if (typeof raw.ticketKey === 'string' && raw.ticketKey !== '') task.ticketKey = raw.ticketKey;
   const worktrees = asRecords(raw.worktrees).map(toWorktree).filter(notNull);
   if (worktrees.length > 0) task.worktrees = worktrees;
+  if (raw.useWorktree === true) task.useWorktree = true;
+  if (typeof raw.workspacePath === 'string' && raw.workspacePath !== '') {
+    task.workspacePath = raw.workspacePath;
+  }
   return task;
 }
 
