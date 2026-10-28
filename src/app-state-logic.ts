@@ -466,7 +466,10 @@ function toTask(raw: Record<string, unknown>, title: unknown, now: number): Task
   if (typeof raw.ticketKey === 'string' && raw.ticketKey !== '') task.ticketKey = raw.ticketKey;
   const worktrees = asRecords(raw.worktrees).map(toWorktree).filter(notNull);
   if (worktrees.length > 0) task.worktrees = worktrees;
-  if (raw.useWorktree === true) task.useWorktree = true;
+  // A task saved before the flag existed, but holding worktrees, IS a worktree task. Without
+  // this it would silently take the in-place path on its next session, switching the branch of
+  // the real checkout and orphaning the worktrees it already has.
+  if (raw.useWorktree === true || worktrees.length > 0) task.useWorktree = true;
   if (typeof raw.workspacePath === 'string' && raw.workspacePath !== '') {
     task.workspacePath = raw.workspacePath;
   }

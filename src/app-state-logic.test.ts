@@ -340,6 +340,25 @@ describe('app-state-logic', () => {
       expect(task.workspacePath).toBe('/ws/task-1-b');
     });
 
+    it('infers the flag for a task that already holds worktrees', () => {
+      const raw = { version: 2, taskCounter: 1, sessions: [], tasks: [
+        { id: 'task-1', title: 'from before the flag', status: 'doing', sessionIds: [],
+          collapsed: false, createdAt: 0,
+          worktrees: [{ repo: '/repos/bpas', path: '/wt/bpas', branch: 'BLOC-1' }] },
+      ] };
+
+      // Otherwise its next + would branch the real checkout and orphan the worktree.
+      expect(migrateSavedState(raw, 0).tasks[0].useWorktree).toBe(true);
+    });
+
+    it('leaves the flag off for a task with repos but no worktrees', () => {
+      const raw = { version: 2, taskCounter: 1, sessions: [], tasks: [
+        { id: 'task-1', title: 'plain', status: 'doing', sessionIds: [], collapsed: false,
+          createdAt: 0, repos: ['/repos/bpas'] },
+      ] };
+      expect('useWorktree' in migrateSavedState(raw, 0).tasks[0]).toBe(false);
+    });
+
     it('ignores a non-boolean useWorktree in a hand-edited file', () => {
       const raw = { version: 2, taskCounter: 1, sessions: [], tasks: [
         { id: 'task-1', title: 't', status: 'doing', sessionIds: [], collapsed: false,
