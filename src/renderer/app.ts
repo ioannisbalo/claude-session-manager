@@ -996,13 +996,15 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     createIn: TaskStatus | null,
     collapsed: boolean,
     hidden = 0,
+    onToggle?: () => void,
   ): void {
     const header = sectionHeader(label, tasks.length, createIn, hidden);
-    if (createIn === 'backlog') {
+    // A section is collapsible exactly when it was given something to toggle.
+    if (onToggle) {
       header.classList.add('collapsible');
       header.addEventListener('click', (e: MouseEvent) => {
         if ((e.target as HTMLElement).classList.contains('section-add-btn')) return;
-        toggleBacklogCollapsed();
+        onToggle();
         renderSidebar();
       });
     }
@@ -1048,9 +1050,9 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     const sections = sidebarSections();
 
     appendSection(list, 'Doing', sections.doing, 'doing', false);
-    appendSection(list, 'Backlog', sections.backlog, 'backlog', backlogCollapsed);
+    appendSection(list, 'Backlog', sections.backlog, 'backlog', backlogCollapsed, 0, toggleBacklogCollapsed);
     if (sections.done.length > 0) {
-      appendSection(list, 'Done', sections.done, 'done', false, sections.doneHidden);
+      appendSection(list, 'Done', sections.done, 'done', doneCollapsed, sections.doneHidden, toggleDoneCollapsed);
     }
 
     if (sections.loose.length > 0) {

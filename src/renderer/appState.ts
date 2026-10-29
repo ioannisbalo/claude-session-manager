@@ -58,6 +58,26 @@ function expandBacklog(): void {
 }
 
 /**
+ * Done remembers the choice, unlike Backlog. Backlog's reset-to-collapsed on every launch is a
+ * deliberate stance from its own spec — "a backlog, not a work surface" — and there is no
+ * equivalent reason to put finished work back on screen for someone who hid it. Defaults to
+ * expanded, so nothing changes until the header is actually clicked.
+ *
+ * Marking a task done does NOT re-expand the section: the user collapsed it on purpose.
+ */
+const DONE_COLLAPSED_KEY = 'doneCollapsed';
+
+let doneCollapsed = ((): boolean => {
+  // localStorage can throw in some contexts; a failed read just means the default.
+  try { return localStorage.getItem(DONE_COLLAPSED_KEY) === 'true'; } catch { return false; }
+})();
+
+function toggleDoneCollapsed(): void {
+  doneCollapsed = !doneCollapsed;
+  try { localStorage.setItem(DONE_COLLAPSED_KEY, String(doneCollapsed)); } catch { /* unavailable */ }
+}
+
+/**
  * Sessions whose process is still alive. onExit keeps an exited session in the
  * map so its row can still be closed, so "known" and "running" differ — and
  * only a running session should keep a done task pinned in the Done section.
