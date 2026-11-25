@@ -165,17 +165,23 @@ function ownedSessionIds(state: AppState): Set<string> {
  * is the subset still alive, and a done task holding one is shown past the cap:
  * hiding it would strand that session, which belongs to a task and so is never
  * reported as loose either. An exited session is not at risk, so it does not pin.
+ *
+ * `showAllDone` lifts the cap: the cap keeps the sidebar a work surface, but every closed task
+ * must stay reachable — it holds the conversations it can reopen, and possibly worktrees.
  */
 export function partitionSidebar(
   state: AppState,
   knownSessionIds: Set<string>,
   runningSessionIds: Set<string>,
+  options: { showAllDone?: boolean } = {},
 ): SidebarSections {
   const { doing, backlog, done } = orderedTasks(state);
   const owned = ownedSessionIds(state);
 
   const visibleDone = done.filter((task, index) =>
-    index < DONE_VISIBLE_LIMIT || task.sessionIds.some(sid => runningSessionIds.has(sid)));
+    options.showAllDone
+    || index < DONE_VISIBLE_LIMIT
+    || task.sessionIds.some(sid => runningSessionIds.has(sid)));
 
   return {
     doing,

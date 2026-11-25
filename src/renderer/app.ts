@@ -573,7 +573,13 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     done: { glyph: '↩', title: 'Reopen' },
   };
 
-  /** Section header row. `createIn` is the status a `+` here would create. */
+  /** A text button in a section header, in the slot Doing and Backlog use for `+`. */
+  interface SectionAction { text: string; title: string; onClick: () => void }
+
+  /**
+   * Section header row. `createIn` is the status a `+` here would create; `action` takes that
+   * slot instead, for a section where creating makes no sense — nobody creates a task as done.
+   */
   // `hidden` > 0 reads as "6 of 11": the cap is visible rather than silently
   // swallowing completed tasks, which is what the 24h window used to do.
   function sectionHeader(
@@ -581,6 +587,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     count: number,
     createIn: TaskStatus | null,
     hidden = 0,
+    action?: SectionAction,
   ): HTMLLIElement {
     const li = document.createElement('li');
     li.className = 'sidebar-section-header';
@@ -599,6 +606,16 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         openTaskModal('create', createIn);
       });
       li.appendChild(add);
+    } else if (action) {
+      const btn = document.createElement('button');
+      btn.className = 'section-add-btn section-action-btn';
+      btn.title = action.title;
+      btn.textContent = action.text;
+      btn.addEventListener('click', (e: MouseEvent) => {
+        e.stopPropagation();
+        action.onClick();
+      });
+      li.appendChild(btn);
     }
     return li;
   }
@@ -681,12 +698,11 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
               const head = failures.length === attemptedCount
                 ? `No worktrees were removed. They stay listed on this task, and the branch was kept.`
                 : `Removed ${attemptedCount - failures.length} of ${attemptedCount} worktrees. ${failures.length} could not be removed and ${failures.length === 1 ? 'stays' : 'stay'} listed on this task. The branch was kept.`;
-              // The last sentence is load-bearing, not politeness: Done holds only the most
-              // recent DONE_VISIBLE_LIMIT tasks, and once this one is pushed out so is the only
-              // record of the worktree that survived. Saying so here is the whole mitigation:
-              // there is no other way back to it from the UI, only `git worktree list`.
+              // The last sentence is load-bearing, not politeness: Done shows only the most
+              // recent DONE_VISIBLE_LIMIT tasks, and once this one is pushed out the task holding
+              // the surviving worktree is only reachable through the header's "all".
               const remedy = 'To retry: commit or stash the changes, then reopen the task with \u21A9 and mark it done again. ' +
-                'Done keeps only the six most recently completed tasks, so do this before this one drops off.';
+                'Once six newer tasks are done this one moves out of view; "all" in the Done header brings it back.';
               showNotice(`${head}\n${kept}\n\n${remedy}`, 'warn', 0);
             }
           } finally {
@@ -1118,8 +1134,9 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     collapsed: boolean,
     hidden = 0,
     onToggle?: () => void,
+    action?: SectionAction,
   ): void {
-    const header = sectionHeader(label, tasks.length, createIn, hidden);
+    const header = sectionHeader(label, tasks.length, createIn, hidden, action);
     // A section is collapsible exactly when it was given something to toggle.
     if (onToggle) {
       header.classList.add('collapsible');
@@ -1173,7 +1190,21 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     appendSection(list, 'Doing', sections.doing, 'doing', false);
     appendSection(list, 'Backlog', sections.backlog, 'backlog', backlogCollapsed, 0, toggleBacklogCollapsed);
     if (sections.done.length > 0) {
-      appendSection(list, 'Done', sections.done, 'done', doneCollapsed, sections.doneHidden, toggleDoneCollapsed);
+      // Offered only while something is hidden, or to undo a show-all that still has an effect.
+      const total = sections.done.length + sections.doneHidden;
+      const action: SectionAction | undefined = sections.doneHidden > 0
+        ? { text: 'all', title: `Show all ${total} done tasks`, onClick: () => {
+            toggleDoneShowAll();
+            if (doneCollapsed) toggleDoneCollapsed(); // asking to see them all means expanded
+            renderSidebar();
+          } }
+        : doneShowAll && total > TaskLogic.DONE_VISIBLE_LIMIT
+          ? { text: 'recent', title: `Show only the ${TaskLogic.DONE_VISIBLE_LIMIT} most recent`, onClick: () => {
+              toggleDoneShowAll();
+              renderSidebar();
+            } }
+          : undefined;
+      appendSection(list, 'Done', sections.done, null, doneCollapsed, sections.doneHidden, toggleDoneCollapsed, action);
     }
 
     if (sections.loose.length > 0) {

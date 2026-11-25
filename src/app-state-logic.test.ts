@@ -863,6 +863,20 @@ describe('app-state-logic', () => {
       expect(result.doneHidden).toBe(3);
     });
 
+    it('shows every done task, most recent first, when asked to', () => {
+      const state = createState();
+      for (let i = 0; i < DONE_VISIBLE_LIMIT + 3; i++) {
+        setTaskStatus(createTask(state, `done ${i}`, 'doing', 0), 'done', i * 100);
+      }
+
+      const result = partitionSidebar(state, new Set(), new Set(), { showAllDone: true });
+
+      expect(result.done).toHaveLength(DONE_VISIBLE_LIMIT + 3);
+      expect(result.done[0].title).toBe(`done ${DONE_VISIBLE_LIMIT + 2}`);
+      expect(result.done[DONE_VISIBLE_LIMIT + 2].title).toBe('done 0');
+      expect(result.doneHidden).toBe(0);
+    });
+
     it('shows a task pushed past the cap while a session of its own is running', () => {
       const state = createState();
       const stranded = createTask(state, 'done but busy', 'doing', 0);

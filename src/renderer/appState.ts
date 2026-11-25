@@ -78,6 +78,17 @@ function toggleDoneCollapsed(): void {
 }
 
 /**
+ * Whether Done lists every completed task instead of the most recent DONE_VISIBLE_LIMIT. Not
+ * persisted, unlike doneCollapsed: showing all is a lookup, and a long Done list coming back on
+ * every launch would undo the cap's whole purpose.
+ */
+let doneShowAll = false;
+
+function toggleDoneShowAll(): void {
+  doneShowAll = !doneShowAll;
+}
+
+/**
  * Sessions whose process is still alive. onExit keeps an exited session in the
  * map so its row can still be closed, so "known" and "running" differ — and
  * only a running session should keep a done task pinned in the Done section.
@@ -100,7 +111,7 @@ function hasPersistableState(): boolean {
 }
 
 function sidebarSections(): SidebarSections {
-  return TaskLogic.partitionSidebar(appState, liveSessionIds(), runningSessionIds());
+  return TaskLogic.partitionSidebar(appState, liveSessionIds(), runningSessionIds(), { showAllDone: doneShowAll });
 }
 
 /** The contextual status button: backlog → doing → done → doing. */

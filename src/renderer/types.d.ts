@@ -167,7 +167,10 @@ declare const TaskLogic: {
   createTask(state: AppState, title: string, status: TaskStatus, now: number, fields?: TaskFields): Task;
   updateTask(task: Task, title: string, fields: TaskFields): void;
   deleteTask(state: AppState, taskId: string): void;
-  partitionSidebar(state: AppState, knownSessionIds: Set<string>, runningSessionIds: Set<string>): SidebarSections;
+  partitionSidebar(
+    state: AppState, knownSessionIds: Set<string>, runningSessionIds: Set<string>,
+    options?: { showAllDone?: boolean },
+  ): SidebarSections;
   DONE_VISIBLE_LIMIT: number;
   SAVED_STATE_VERSION: number;
   getTaskForSession(tasks: Map<string, Task>, sessionId: string): Task | undefined;

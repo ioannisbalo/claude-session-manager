@@ -451,6 +451,9 @@ html, body {
 .section-add-btn:hover,
 .task-status-btn:hover { color: var(--accent); }
 
+/* A word, not a glyph, so it sits a size down to stay level with the "6 of 11" count. */
+.section-action-btn { font-size: 10px; text-transform: lowercase; }
+
 
 
 .task-delete-btn,
