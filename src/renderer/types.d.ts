@@ -31,6 +31,8 @@ interface SessionInfo {
   name: string;
   cwd: string;
   status: SessionStatus;
+  /** Claude Code's conversation id; absent for a session restored with --continue. */
+  claudeSessionId?: string;
 }
 
 type SessionStatus = 'working' | 'needs-input' | 'idle' | 'done';
@@ -53,7 +55,7 @@ interface ElectronAPI {
   pickDirectory(): Promise<string | null>;
   correctState(id: string, correctState: string): Promise<void>;
   getLogPath(): Promise<string>;
-  createSessionAt(cwd: string, options?: { continue?: boolean }): Promise<SessionInfo | null>;
+  createSessionAt(cwd: string, options?: { continue?: boolean; resume?: string }): Promise<SessionInfo | null>;
   removeWorktrees(worktrees: TaskWorktree[]): Promise<WorktreeRemovalFailure[]>;
   createWorktrees(taskId: string, branch: string, repos: string[], existing: TaskWorktree[]): Promise<WorktreeResult>;
   checkoutBranches(repos: string[], branch: string): Promise<CheckoutResponse>;
@@ -125,7 +127,10 @@ interface Task {
   worktrees?: TaskWorktree[];
   useWorktree?: boolean;
   workspacePath?: string;
+  claudeSessions?: ClaudeSessionRecord[];
 }
+
+interface ClaudeSessionRecord { uuid: string; cwd: string }
 
 interface AppState {
   tasks: Map<string, Task>;
@@ -134,7 +139,7 @@ interface AppState {
 
 interface SavedState {
   version: number;
-  sessions: Array<{ id: string; name: string; cwd: string }>;
+  sessions: Array<{ id: string; name: string; cwd: string; claudeSessionId?: string }>;
   tasks: Task[];
   taskCounter: number;
   layout?: unknown;
@@ -159,9 +164,11 @@ declare const TaskLogic: {
   pruneDeadSessions(state: AppState, sessionIds: Set<string>): void;
   getVisibleSessionOrder(state: AppState, sessionIds: Set<string>): string[];
   detachSession(state: AppState, sessionId: string): void;
-  attachSessionToTask(state: AppState, sessionId: string, taskId: string): void;
+  attachSessionToTask(
+    state: AppState, sessionId: string, taskId: string, conversation?: ClaudeSessionRecord,
+  ): void;
   buildSavedState(
-    sessions: Map<string, { id: string; name: string; cwd: string }>,
+    sessions: Map<string, { id: string; name: string; cwd: string; claudeSessionId?: string }>,
     state: AppState,
   ): SavedState;
   reconstructFromSaved(saved: SavedState, idMap: Map<string, string>): AppState;

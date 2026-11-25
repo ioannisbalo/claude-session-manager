@@ -123,9 +123,16 @@ function removeTask(taskId: string): void {
   TaskLogic.deleteTask(appState, taskId);
 }
 
-/** Attach a session to a task, moving it off any task it already belongs to. */
+/**
+ * Attach a session to a task, moving it off any task it already belongs to. Its conversation, when
+ * known, is recorded on the task so the task can reopen it after the session is gone.
+ */
 function attachSessionToTask(sessionId: string, taskId: string): void {
-  TaskLogic.attachSessionToTask(appState, sessionId, taskId);
+  const session = sessions.get(sessionId);
+  const conversation = session?.claudeSessionId
+    ? { uuid: session.claudeSessionId, cwd: session.cwd }
+    : undefined;
+  TaskLogic.attachSessionToTask(appState, sessionId, taskId, conversation);
 }
 
 /**
@@ -229,7 +236,13 @@ async function restoreState(): Promise<boolean> {
 
   const idMap = new Map<string, string>();
   await Promise.all(saved.sessions.map(async (savedSession) => {
-    const session = await window.api.createSessionAt(savedSession.cwd, { continue: true });
+    // A known conversation is resumed by id. --continue is only the fallback for state saved
+    // before ids were recorded: it takes the newest conversation in the directory, so two
+    // sessions sharing a directory would both reopen the same one.
+    const session = await window.api.createSessionAt(
+      savedSession.cwd,
+      savedSession.claudeSessionId ? { resume: savedSession.claudeSessionId } : { continue: true },
+    );
     if (session) {
       session.name = savedSession.name;
       sessions.set(session.id, session);

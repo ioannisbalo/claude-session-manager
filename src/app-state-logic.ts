@@ -22,6 +22,14 @@ export interface TaskFields {
   useWorktree?: boolean;
 }
 
+/**
+ * A Claude conversation a task has held, kept so it can be reopened with `claude --resume`.
+ * Unlike sessionIds, which name live PTYs and are pruned when one closes, these outlive their
+ * sessions: that is what lets a done task hand its conversations back. `cwd` matters because
+ * Claude looks a conversation up by the directory it was started in.
+ */
+export interface ClaudeSessionRecord { uuid: string; cwd: string }
+
 /** A git worktree a task has checked out, one per repo. */
 export interface TaskWorktree { repo: string; path: string; branch: string }
 
@@ -42,19 +50,24 @@ export interface Task {
   useWorktree?: boolean;
   /** The assembled symlink workspace, recorded so it can be removed when the task is done. */
   workspacePath?: string;
+  /** Every conversation this task has held, oldest first. Absent when there are none. */
+  claudeSessions?: ClaudeSessionRecord[];
 }
 
 export interface SessionData {
   id: string;
   name: string;
   cwd: string;
+  claudeSessionId?: string;
 }
+
+type SavedSession = { id: string; name: string; cwd: string; claudeSessionId?: string };
 
 export const SAVED_STATE_VERSION = 2;
 
 export interface SavedState {
   version: number;
-  sessions: Array<{ id: string; name: string; cwd: string }>;
+  sessions: SavedSession[];
   tasks: Task[];
   taskCounter: number;
 }
@@ -317,13 +330,34 @@ export function detachSession(state: AppState, sessionId: string): void {
   }
 }
 
-/** Attach a session to a task, moving it off any task it already belongs to. */
-export function attachSessionToTask(state: AppState, sessionId: string, taskId: string): void {
+/**
+ * Attach a session to a task, moving it off any task it already belongs to. When the session's
+ * conversation is known it is recorded on the task too, and moves with the session: a
+ * conversation belongs to one task. Detaching does not remove the record — see ClaudeSessionRecord.
+ */
+export function attachSessionToTask(
+  state: AppState,
+  sessionId: string,
+  taskId: string,
+  conversation?: ClaudeSessionRecord,
+): void {
   const target = state.tasks.get(taskId);
   if (!target) return;
+  if (conversation) recordConversation(state, target, conversation);
   if (target.sessionIds.includes(sessionId)) return;
   detachSession(state, sessionId);
   target.sessionIds.push(sessionId);
+}
+
+function recordConversation(state: AppState, target: Task, conversation: ClaudeSessionRecord): void {
+  for (const task of state.tasks.values()) {
+    if (task === target || !task.claudeSessions) continue;
+    task.claudeSessions = task.claudeSessions.filter(c => c.uuid !== conversation.uuid);
+    if (task.claudeSessions.length === 0) delete task.claudeSessions;
+  }
+  const records = target.claudeSessions ?? [];
+  if (!records.some(c => c.uuid === conversation.uuid)) records.push({ ...conversation });
+  target.claudeSessions = records;
 }
 
 /** Git ref-safe slug length; longer titles are cut back to a word boundary. */
@@ -373,9 +407,11 @@ export function taskBranchName(task: Pick<Task, 'id' | 'title' | 'ticketKey'>): 
  * Build a serializable saved state from live data.
  */
 export function buildSavedState(sessions: Map<string, SessionData>, state: AppState): SavedState {
-  const savedSessions = Array.from(sessions.entries()).map(([id, s]) => ({
-    id, name: s.name, cwd: s.cwd,
-  }));
+  const savedSessions = Array.from(sessions.entries()).map(([id, s]): SavedSession => (
+    s.claudeSessionId
+      ? { id, name: s.name, cwd: s.cwd, claudeSessionId: s.claudeSessionId }
+      : { id, name: s.name, cwd: s.cwd }
+  ));
   return {
     version: SAVED_STATE_VERSION,
     sessions: savedSessions,
@@ -404,8 +440,6 @@ export function reconstructFromSaved(
   return { tasks, taskCounter: saved.taskCounter };
 }
 
-type SavedSession = { id: string; name: string; cwd: string };
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -415,9 +449,18 @@ function asRecords(value: unknown): Record<string, unknown>[] {
 }
 
 function toSession(raw: Record<string, unknown>): SavedSession | null {
-  const { id, name, cwd } = raw;
+  const { id, name, cwd, claudeSessionId } = raw;
   if (typeof id !== 'string' || typeof name !== 'string' || typeof cwd !== 'string') return null;
-  return { id, name, cwd };
+  // A bad id costs only the resume: the session still restores, the old way.
+  return typeof claudeSessionId === 'string' && claudeSessionId !== ''
+    ? { id, name, cwd, claudeSessionId }
+    : { id, name, cwd };
+}
+
+function toConversation(raw: Record<string, unknown>): ClaudeSessionRecord | null {
+  const { uuid, cwd } = raw;
+  if (typeof uuid !== 'string' || typeof cwd !== 'string' || uuid === '' || cwd === '') return null;
+  return { uuid, cwd };
 }
 
 /**
@@ -473,6 +516,8 @@ function toTask(raw: Record<string, unknown>, title: unknown, now: number): Task
   if (typeof raw.workspacePath === 'string' && raw.workspacePath !== '') {
     task.workspacePath = raw.workspacePath;
   }
+  const conversations = asRecords(raw.claudeSessions).map(toConversation).filter(notNull);
+  if (conversations.length > 0) task.claudeSessions = conversations;
   return task;
 }
 

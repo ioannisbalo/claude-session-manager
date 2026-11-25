@@ -1,9 +1,11 @@
 import { EventEmitter } from 'events';
 import { execSync } from 'child_process';
+import { randomUUID } from 'crypto';
 import path from 'path';
 import * as pty from 'node-pty';
 import StateDetector, { SessionState } from './state-detector';
 import TransitionLogger from './transition-logger';
+import { transcriptExists } from './claude-transcripts';
 
 function resolveShellPath(): string {
   try {
@@ -23,7 +25,22 @@ export interface Session {
   status: SessionState;
   buffer: string;
   stateDetector: StateDetector;
+  /**
+   * Claude Code's own id for the conversation, which `claude --resume` takes. Unlike `id`, which
+   * is this process's counter, it survives a restart. Absent only for a `--continue` session,
+   * where Claude picks the conversation and the app cannot know which one.
+   */
+  claudeSessionId?: string;
 }
+
+export interface CreateSessionOptions {
+  /** Continue the newest conversation in the directory. The legacy restore path. */
+  continue?: boolean;
+  /** Resume this conversation id. Takes precedence over `continue`. */
+  resume?: string;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let nextId = 1;
 
@@ -34,12 +51,35 @@ class SessionManager extends EventEmitter {
   sessions: Map<string, Session> = new Map();
   private transitionLogger: TransitionLogger;
 
-  constructor(userDataPath: string) {
+  constructor(
+    userDataPath: string,
+    private hasTranscript: (uuid: string) => boolean = transcriptExists,
+  ) {
     super();
     this.transitionLogger = new TransitionLogger(userDataPath);
   }
 
-  createSession(cwd: string, options?: { continue?: boolean }): Session {
+  /**
+   * The CLI arguments for a session, and the conversation id it will run under.
+   *
+   * The resume id comes from the state file, which may be hand-edited, so it is checked against
+   * the UUID shape before it goes anywhere near the argv. A valid id with no transcript is started
+   * fresh under that same id: `--resume` would fail on it, and keeping the id keeps the task's
+   * record pointing at the conversation the user will now have.
+   */
+  private claudeArgs(options?: CreateSessionOptions): { args: string[]; claudeSessionId?: string } {
+    const resume = options?.resume;
+    if (resume !== undefined && UUID.test(resume)) {
+      return this.hasTranscript(resume)
+        ? { args: ['--resume', resume], claudeSessionId: resume }
+        : { args: ['--session-id', resume], claudeSessionId: resume };
+    }
+    if (options?.continue) return { args: ['--continue'] };
+    const fresh = randomUUID();
+    return { args: ['--session-id', fresh], claudeSessionId: fresh };
+  }
+
+  createSession(cwd: string, options?: CreateSessionOptions): Session {
     const id = String(nextId++);
     const name = path.basename(cwd);
 
@@ -49,10 +89,7 @@ class SessionManager extends EventEmitter {
       TERM: 'xterm-256color',
     };
 
-    const args: string[] = [];
-    if (options?.continue) {
-      args.push('--continue');
-    }
+    const { args, claudeSessionId } = this.claudeArgs(options);
 
     const ptyProcess = pty.spawn('claude', args, {
       name: 'xterm-256color',
@@ -93,6 +130,7 @@ class SessionManager extends EventEmitter {
       status: 'idle',
       buffer: '',
       stateDetector,
+      claudeSessionId,
     };
 
     ptyProcess.onData((data: string) => {

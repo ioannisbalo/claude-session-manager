@@ -146,6 +146,20 @@ describe('app-state-logic', () => {
       expect(saved.taskCounter).toBe(3);
     });
 
+    it('saves each session\'s conversation id when it has one', () => {
+      const sessions = new Map<string, SessionData>([
+        ['s1', { id: 's1', name: 'A', cwd: '/a', claudeSessionId: '0b6f2c7e-4a1d-4c3b-9e8f-2d5a6b7c8d9e' }],
+        ['s2', { id: 's2', name: 'B', cwd: '/b' }],
+      ]);
+
+      const saved = buildSavedState(sessions, createState());
+
+      expect(saved.sessions).toEqual([
+        { id: 's1', name: 'A', cwd: '/a', claudeSessionId: '0b6f2c7e-4a1d-4c3b-9e8f-2d5a6b7c8d9e' },
+        { id: 's2', name: 'B', cwd: '/b' },
+      ]);
+    });
+
     it('returns empty arrays when no sessions exist', () => {
       const saved = buildSavedState(new Map(), createState());
       expect(saved.sessions).toEqual([]);
@@ -439,6 +453,51 @@ describe('app-state-logic', () => {
   });
 
   describe('migrateSavedState', () => {
+    describe('conversation ids', () => {
+      const uuid = '0b6f2c7e-4a1d-4c3b-9e8f-2d5a6b7c8d9e';
+
+      it('keeps a saved session\'s conversation id', () => {
+        const result = migrateSavedState({
+          version: 2, taskCounter: 0, tasks: [],
+          sessions: [{ id: 's1', name: 'a', cwd: '/a', claudeSessionId: uuid }],
+        }, 0);
+        expect(result.sessions).toEqual([{ id: 's1', name: 'a', cwd: '/a', claudeSessionId: uuid }]);
+      });
+
+      it('drops a conversation id that is not a non-empty string, keeping the session', () => {
+        const result = migrateSavedState({
+          version: 2, taskCounter: 0, tasks: [],
+          sessions: [
+            { id: 's1', name: 'a', cwd: '/a', claudeSessionId: 42 },
+            { id: 's2', name: 'b', cwd: '/b', claudeSessionId: '' },
+          ],
+        }, 0);
+        expect(result.sessions).toEqual([
+          { id: 's1', name: 'a', cwd: '/a' },
+          { id: 's2', name: 'b', cwd: '/b' },
+        ]);
+      });
+
+      it('keeps a task\'s conversation records and drops malformed ones', () => {
+        const result = migrateSavedState({
+          version: 2, taskCounter: 1, sessions: [],
+          tasks: [{
+            id: 't1', title: 'T', status: 'done', sessionIds: [],
+            claudeSessions: [{ uuid, cwd: '/a' }, { uuid: '', cwd: '/a' }, { uuid }, 'junk'],
+          }],
+        }, 0);
+        expect(result.tasks[0].claudeSessions).toEqual([{ uuid, cwd: '/a' }]);
+      });
+
+      it('leaves no key on a task whose records were all malformed', () => {
+        const result = migrateSavedState({
+          version: 2, taskCounter: 1, sessions: [],
+          tasks: [{ id: 't1', title: 'T', status: 'done', sessionIds: [], claudeSessions: [{ cwd: '/a' }] }],
+        }, 0);
+        expect('claudeSessions' in result.tasks[0]).toBe(false);
+      });
+    });
+
     const v1 = {
       sessions: [{ id: 's1', name: 'one', cwd: '/a' }],
       groups: [{ id: 'g1', name: 'My group', sessionIds: ['s1'], collapsed: true }],
@@ -925,6 +984,66 @@ describe('app-state-logic', () => {
     it('is a no-op for an unknown task', () => {
       const state = createState();
       expect(() => attachSessionToTask(state, 's1', 'nope')).not.toThrow();
+    });
+
+    describe('conversation records', () => {
+      const conv = { uuid: '0b6f2c7e-4a1d-4c3b-9e8f-2d5a6b7c8d9e', cwd: '/repo' };
+
+      it('records the conversation on the task', () => {
+        const state = createState();
+        const task = createTask(state, 'task', 'doing', 0);
+
+        attachSessionToTask(state, 's1', task.id, conv);
+
+        expect(task.claudeSessions).toEqual([conv]);
+      });
+
+      it('keeps the record after the session is detached', () => {
+        // The point of the record: a closed session leaves sessionIds, but the
+        // conversation it held is still this task's to reopen.
+        const state = createState();
+        const task = createTask(state, 'task', 'doing', 0);
+        attachSessionToTask(state, 's1', task.id, conv);
+
+        detachSession(state, 's1');
+        pruneDeadSessions(state, new Set());
+
+        expect(task.sessionIds).toEqual([]);
+        expect(task.claudeSessions).toEqual([conv]);
+      });
+
+      it('moves the record with the session to another task', () => {
+        const state = createState();
+        const from = createTask(state, 'from', 'doing', 0);
+        const to = createTask(state, 'to', 'doing', 1);
+        attachSessionToTask(state, 's1', from.id, conv);
+
+        attachSessionToTask(state, 's1', to.id, conv);
+
+        expect(from.claudeSessions).toBeUndefined();
+        expect(to.claudeSessions).toEqual([conv]);
+      });
+
+      it('records a conversation once, however often it is attached', () => {
+        // A restored session resumes the same id, and re-attaching it must not
+        // list the conversation twice.
+        const state = createState();
+        const task = createTask(state, 'task', 'doing', 0);
+
+        attachSessionToTask(state, 's1', task.id, conv);
+        attachSessionToTask(state, 's2', task.id, conv);
+
+        expect(task.claudeSessions).toEqual([conv]);
+      });
+
+      it('leaves no key when there is no conversation to record', () => {
+        const state = createState();
+        const task = createTask(state, 'task', 'doing', 0);
+
+        attachSessionToTask(state, 's1', task.id);
+
+        expect('claudeSessions' in task).toBe(false);
+      });
     });
   });
 

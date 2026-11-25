@@ -2,7 +2,7 @@ import { app, BrowserWindow, Menu, ipcMain, dialog, shell, globalShortcut, IpcMa
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
-import SessionManager from './src/session-manager';
+import SessionManager, { CreateSessionOptions, Session } from './src/session-manager';
 import NotificationService from './src/notification';
 import { createTaskWorktrees, removeTaskWorktrees, worktreeRoot, WorktreeError } from './src/worktree';
 import { checkoutTaskBranches } from './src/branch';
@@ -27,6 +27,17 @@ let userDataPath = '';
  * print an OSC 8 hyperlink — and shell.openExternal on an arbitrary scheme hands that string to
  * whatever the OS has registered for it.
  */
+/** What the renderer learns about a session it just created. */
+function sessionInfo(session: Session) {
+  return {
+    id: session.id,
+    name: session.name,
+    cwd: session.cwd,
+    status: session.status,
+    claudeSessionId: session.claudeSessionId,
+  };
+}
+
 function openInBrowser(url: string): void {
   if (url.startsWith('https://') || url.startsWith('http://')) {
     void shell.openExternal(url);
@@ -195,7 +206,7 @@ function createWindow(): void {
     }
 
     const session = sessionManager!.createSession(cwd);
-    return { id: session.id, name: session.name, cwd: session.cwd, status: session.status };
+    return sessionInfo(session);
   });
 
   ipcMain.on('session:active', (_event: IpcMainEvent, sessionId: string) => {
@@ -224,7 +235,7 @@ function createWindow(): void {
 
   ipcMain.handle('session:list', () => {
     return sessionManager!.getSessions().map(s => ({
-      id: s.id, name: s.name, cwd: s.cwd, status: s.status,
+      id: s.id, name: s.name, cwd: s.cwd, status: s.status, claudeSessionId: s.claudeSessionId,
     }));
   });
 
@@ -262,10 +273,10 @@ function createWindow(): void {
   });
 
   // Create session at a specific cwd (no directory picker)
-  ipcMain.handle('session:create-at', (_event: IpcMainInvokeEvent, cwd: string, options?: { continue?: boolean }) => {
+  ipcMain.handle('session:create-at', (_event: IpcMainInvokeEvent, cwd: string, options?: CreateSessionOptions) => {
     if (!fs.existsSync(cwd)) return null;
     const session = sessionManager!.createSession(cwd, options);
-    return { id: session.id, name: session.name, cwd: session.cwd, status: session.status };
+    return sessionInfo(session);
   });
 
   // Synchronous git work: the main process is blocked for the duration (each fetch is capped at

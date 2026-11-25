@@ -52,25 +52,30 @@ vi.mock('./transition-logger', () => {
   };
 });
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 // --- Import after mocks ---
 
 import SessionManager from './session-manager';
 
 describe('SessionManager', () => {
   let sm: SessionManager;
+  /** Conversation ids that have a transcript on disk, as the stubbed lookup reports them. */
+  let transcripts: Set<string>;
 
   beforeEach(() => {
     vi.useFakeTimers();
     loggedEntries.length = 0;
     loggedCorrections.length = 0;
-    sm = new SessionManager('/mock/userData');
+    transcripts = new Set();
+    sm = new SessionManager('/mock/userData', (uuid) => transcripts.has(uuid));
   });
 
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  function createTestSession(cwd = '/projects/test', options?: { continue?: boolean }) {
+  function createTestSession(cwd = '/projects/test', options?: { continue?: boolean; resume?: string }) {
     const session = sm.createSession(cwd, options);
     return { session, pty: lastSpawnedPty };
   }
@@ -87,9 +92,57 @@ describe('SessionManager', () => {
       expect(lastSpawnArgs.args).toEqual(['--continue']);
     });
 
-    it('passes no args by default', () => {
-      createTestSession('/projects/myapp');
-      expect(lastSpawnArgs.args).toEqual([]);
+    it('starts a fresh conversation under an id it chose, and records that id', () => {
+      const { session } = createTestSession('/projects/myapp');
+      expect(session.claudeSessionId).toMatch(UUID);
+      expect(lastSpawnArgs.args).toEqual(['--session-id', session.claudeSessionId]);
+    });
+
+    it('gives every fresh session its own conversation id', () => {
+      const { session: a } = createTestSession();
+      const { session: b } = createTestSession();
+      expect(a.claudeSessionId).not.toBe(b.claudeSessionId);
+    });
+
+    it('does not know the conversation id of a --continue session', () => {
+      // --continue picks whichever conversation is newest in the directory; the
+      // id is Claude's choice, so recording a guess would be worse than nothing.
+      const { session } = createTestSession('/projects/myapp', { continue: true });
+      expect(session.claudeSessionId).toBeUndefined();
+    });
+
+    describe('resume', () => {
+      const id = '0b6f2c7e-4a1d-4c3b-9e8f-2d5a6b7c8d9e';
+
+      it('resumes the conversation when its transcript exists', () => {
+        transcripts.add(id);
+        const { session } = createTestSession('/projects/myapp', { resume: id });
+        expect(lastSpawnArgs.args).toEqual(['--resume', id]);
+        expect(session.claudeSessionId).toBe(id);
+      });
+
+      it('starts a fresh conversation under the same id when there is no transcript', () => {
+        // A session opened and never typed in leaves no transcript, and
+        // `--resume` on it fails. Reusing the id keeps the task's record valid.
+        const { session } = createTestSession('/projects/myapp', { resume: id });
+        expect(lastSpawnArgs.args).toEqual(['--session-id', id]);
+        expect(session.claudeSessionId).toBe(id);
+      });
+
+      it('takes precedence over continue', () => {
+        transcripts.add(id);
+        createTestSession('/projects/myapp', { resume: id, continue: true });
+        expect(lastSpawnArgs.args).toEqual(['--resume', id]);
+      });
+
+      it('never passes a value that is not a UUID to the CLI', () => {
+        // The id comes from a state file that may have been hand-edited; a value
+        // like "--dangerously-skip-permissions" must not reach the argv.
+        transcripts.add('--dangerously-skip-permissions');
+        const { session } = createTestSession('/projects/myapp', { resume: '--dangerously-skip-permissions' });
+        expect(lastSpawnArgs.args).toEqual(['--session-id', session.claudeSessionId]);
+        expect(session.claudeSessionId).toMatch(UUID);
+      });
     });
 
     it('sets session name from path basename', () => {
