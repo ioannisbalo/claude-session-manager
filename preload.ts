@@ -3,6 +3,14 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 contextBridge.exposeInMainWorld('api', {
   createSession: (): Promise<unknown> => ipcRenderer.invoke('session:create'),
   killSession: (id: string): Promise<void> => ipcRenderer.invoke('session:kill', id),
+  restartSession: (id: string): Promise<string> => ipcRenderer.invoke('session:restart', id),
+  restartAllSessions: (): Promise<unknown> => ipcRenderer.invoke('session:restart-all'),
+  onSessionRestarted: (callback: (id: string) => void): void => {
+    ipcRenderer.on('session:restarted', (_, id) => callback(id));
+  },
+  onRestartAllSessions: (callback: () => void): void => {
+    ipcRenderer.on('restart-all-sessions', () => callback());
+  },
   listSessions: (): Promise<unknown[]> => ipcRenderer.invoke('session:list'),
   getBuffer: (id: string): Promise<string> => ipcRenderer.invoke('session:buffer', id),
 

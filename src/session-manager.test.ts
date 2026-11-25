@@ -365,6 +365,113 @@ describe('SessionManager', () => {
     });
   });
 
+  describe('restartSession', () => {
+    const id = '0b6f2c7e-4a1d-4c3b-9e8f-2d5a6b7c8d9e';
+
+    function startedSession() {
+      transcripts.add(id);
+      return createTestSession('/projects/myapp', { resume: id });
+    }
+
+    it('resumes the same conversation in the same directory, under the same app id', () => {
+      const { session, pty: oldPty } = startedSession();
+
+      expect(sm.restartSession(session.id)).toBe(true);
+
+      expect(lastSpawnedPty).not.toBe(oldPty);
+      expect(lastSpawnArgs.args).toEqual(['--resume', id]);
+      expect(lastSpawnArgs.opts.cwd).toBe('/projects/myapp');
+      expect(sm.sessions.get(session.id)).toBe(session);
+      expect(session.ptyProcess).toBe(lastSpawnedPty);
+    });
+
+    it('kills the old process and disposes its detector', () => {
+      const { session, pty: oldPty } = startedSession();
+      const disposeSpy = vi.spyOn(session.stateDetector, 'dispose');
+
+      sm.restartSession(session.id);
+
+      expect(oldPty.killed).toBe(true);
+      expect(disposeSpy).toHaveBeenCalled();
+    });
+
+    it('ignores the old process exiting after the restart', () => {
+      // Killing a PTY reports its exit asynchronously; taken at face value it
+      // would mark the session that just restarted as done.
+      const { session, pty: oldPty } = startedSession();
+      const exits: string[] = [];
+      sm.on('exit', (sid) => exits.push(sid));
+
+      sm.restartSession(session.id);
+      oldPty.simulateExit(0);
+
+      expect(exits).toEqual([]);
+      expect(session.status).not.toBe('done');
+    });
+
+    it('ignores output from the old process, and starts the buffer afresh', () => {
+      const { session, pty: oldPty } = startedSession();
+      oldPty.simulateData('before');
+
+      sm.restartSession(session.id);
+      oldPty.simulateData('stale');
+      lastSpawnedPty.simulateData('after');
+
+      expect(session.buffer).toBe('after');
+    });
+
+    it('spawns at the size the session was last resized to', () => {
+      const { session } = startedSession();
+      sm.resize(session.id, 180, 44);
+
+      sm.restartSession(session.id);
+
+      expect(lastSpawnArgs.opts.cols).toBe(180);
+      expect(lastSpawnArgs.opts.rows).toBe(44);
+    });
+
+    it('brings back a session whose process had exited', () => {
+      const { session, pty: oldPty } = startedSession();
+      oldPty.simulateExit(0);
+      expect(session.status).toBe('done');
+
+      expect(sm.restartSession(session.id)).toBe(true);
+
+      expect(session.status).toBe('idle');
+      sm.write(session.id, 'x');
+      expect(lastSpawnedPty.written).toEqual(['x']);
+    });
+
+    it('announces a restart, not a state change', () => {
+      // A state change to idle reads as "finished working" and raises a
+      // notification; restarting every session must not raise one each.
+      const { session } = startedSession();
+      session.status = 'working';
+      const changes: string[] = [];
+      const restarts: string[] = [];
+      sm.on('state-change', (sid) => changes.push(sid));
+      sm.on('restarted', (sid) => restarts.push(sid));
+
+      sm.restartSession(session.id);
+
+      expect(session.status).toBe('idle');
+      expect(changes).toEqual([]);
+      expect(restarts).toEqual([session.id]);
+    });
+
+    it('refuses a session whose conversation it does not know', () => {
+      // A --continue session: restarting would have to guess the conversation.
+      const { session, pty } = createTestSession('/projects/myapp', { continue: true });
+
+      expect(sm.restartSession(session.id)).toBe(false);
+      expect(pty.killed).toBe(false);
+    });
+
+    it('refuses an unknown session', () => {
+      expect(sm.restartSession('nonexistent')).toBe(false);
+    });
+  });
+
   describe('killSession', () => {
     it('disposes state detector, kills PTY, and removes from map', () => {
       const { session, pty } = createTestSession();

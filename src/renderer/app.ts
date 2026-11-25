@@ -93,6 +93,33 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     }
   });
 
+  // The old screen belongs to the replaced process. Cleared synchronously, before the new
+  // process's first output arrives, which then repaints the resumed conversation.
+  window.api.onSessionRestarted((sessionId: string) => {
+    const session = sessions.get(sessionId);
+    if (!session) return;
+    session.status = 'idle';
+    if (sessionId === terminalWrapper.sessionId) {
+      terminalWrapper.switchTo(sessionId, '');
+      const { cols, rows } = terminalWrapper.getDimensions();
+      window.api.resizeSession(sessionId, cols, rows);
+    }
+    renderSidebar();
+  });
+
+  window.api.onRestartAllSessions(async () => {
+    const result = await window.api.restartAllSessions();
+    if (result.cancelled) return;
+    const parts = [`Restarted ${result.restarted} session${result.restarted === 1 ? '' : 's'}.`];
+    if (result.unknown > 0) {
+      parts.push(
+        `${result.unknown} ${result.unknown === 1 ? 'was' : 'were'} left running: restored before the app recorded ` +
+        'conversation ids, so a restart would have to guess the conversation. Close and reopen them to switch.',
+      );
+    }
+    showNotice(parts.join(' '), result.unknown > 0 ? 'warn' : 'info', result.unknown > 0 ? 0 : 4000);
+  });
+
   window.api.onExit((sessionId: string) => {
     const session = sessions.get(sessionId);
     if (session) {
@@ -231,6 +258,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     li.innerHTML = `
       <span class="status-dot ${session.status}"></span>
       <span class="session-name"></span>
+      ${session.claudeSessionId ? '<button class="session-restart" title="Restart (resumes the conversation, picks up a Claude Code update)">⟳</button>' : ''}
       <button class="session-close" title="Close session">&times;</button>
     `;
 
@@ -249,9 +277,17 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     li.addEventListener('click', (e: MouseEvent) => {
       if ((e.target as HTMLElement).classList.contains('session-close')) return;
+      if ((e.target as HTMLElement).classList.contains('session-restart')) return;
       if ((e.target as HTMLElement).classList.contains('session-rename-input')) return;
       if ((e.target as HTMLElement).classList.contains('status-dot')) return;
       switchToSession(id);
+    });
+
+    li.querySelector('.session-restart')?.addEventListener('click', async () => {
+      const outcome = await window.api.restartSession(id);
+      if (outcome === 'refused') {
+        showNotice('This session cannot be restarted: the app does not know which conversation it holds.', 'warn', 6000);
+      }
     });
 
     li.querySelector('.session-close')!.addEventListener('click', async () => {

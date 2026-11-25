@@ -175,6 +175,26 @@ html, body {
   opacity: 1;
 }
 
+/* Same hover-only treatment as close. It takes the push to the right, so close follows it. */
+.session-restart {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.session-restart + .session-close { margin-left: 0; }
+#session-list li:hover .session-restart { opacity: 1; }
+.session-restart:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .session-close:hover {
   background: var(--bg-hover);
   color: var(--text-primary);

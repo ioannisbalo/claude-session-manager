@@ -40,6 +40,11 @@ type SessionStatus = 'working' | 'needs-input' | 'idle' | 'done';
 interface ElectronAPI {
   createSession(): Promise<SessionInfo | null>;
   killSession(id: string): Promise<void>;
+  /** 'refused' when the session's conversation is unknown (restored with --continue). */
+  restartSession(id: string): Promise<'restarted' | 'cancelled' | 'refused'>;
+  restartAllSessions(): Promise<{ restarted: number; unknown: number; cancelled: boolean }>;
+  onSessionRestarted(callback: (id: string) => void): void;
+  onRestartAllSessions(callback: () => void): void;
   listSessions(): Promise<SessionInfo[]>;
   getBuffer(id: string): Promise<string>;
   setActiveSession(id: string): void;

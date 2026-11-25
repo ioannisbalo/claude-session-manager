@@ -31,7 +31,13 @@ export interface Session {
    * where Claude picks the conversation and the app cannot know which one.
    */
   claudeSessionId?: string;
+  /** The size last asked for, so a restarted process starts at it rather than the default. */
+  cols: number;
+  rows: number;
 }
+
+/** A session before its process is attached; launch() supplies the rest. */
+type SessionCore = Omit<Session, 'ptyProcess' | 'stateDetector'> & Partial<Pick<Session, 'ptyProcess' | 'stateDetector'>>;
 
 export interface CreateSessionOptions {
   /** Continue the newest conversation in the directory. The legacy restore path. */
@@ -78,37 +84,82 @@ class SessionManager extends EventEmitter {
   }
 
   createSession(cwd: string, options?: CreateSessionOptions): Session {
-    const id = String(nextId++);
-    const name = path.basename(cwd);
+    const { args, claudeSessionId } = this.claudeArgs(options);
+    const core: SessionCore = {
+      id: String(nextId++),
+      name: path.basename(cwd),
+      cwd,
+      status: 'idle',
+      buffer: '',
+      claudeSessionId,
+      cols: INITIAL_COLS,
+      rows: INITIAL_ROWS,
+    };
+    const session: Session = Object.assign(core, this.launch(core, args));
+    this.sessions.set(session.id, session);
+    return session;
+  }
 
+  /**
+   * Replace a session's process with a fresh `claude --resume` of the same conversation, in the
+   * same directory and under the same app id — so its row, its task and navigation are untouched.
+   * This is how a Claude Code update reaches a running session: the binary is resolved at spawn.
+   *
+   * Refused (false) for a session whose conversation is unknown: a `--continue` session would have
+   * to guess, and the guess could be another session's conversation. Works on an exited session.
+   */
+  restartSession(id: string): boolean {
+    const session = this.sessions.get(id);
+    if (!session?.claudeSessionId) return false;
+
+    session.stateDetector.dispose();
+    try {
+      session.ptyProcess.kill();
+    } catch { /* already exited */ }
+    session.buffer = '';
+
+    const { args } = this.claudeArgs({ resume: session.claudeSessionId });
+    Object.assign(session, this.launch(session, args));
+    // Announced as a restart, not a state change: a change to idle reads as "finished working",
+    // and the notification service would raise one for every session restarted.
+    session.status = 'idle';
+    this.emit('restarted', id);
+    return true;
+  }
+
+  /**
+   * Spawn the process and its detector for `session`. Every callback first checks that its process
+   * is still the session's: a replaced process keeps emitting — its exit in particular arrives
+   * after the kill — and must not mark the restarted session done or write into its buffer.
+   */
+  private launch(session: SessionCore, args: string[]): Pick<Session, 'ptyProcess' | 'stateDetector'> {
     const env: Record<string, string> = {
       ...process.env as Record<string, string>,
       PATH: shellPath,
       TERM: 'xterm-256color',
     };
 
-    const { args, claudeSessionId } = this.claudeArgs(options);
-
     const ptyProcess = pty.spawn('claude', args, {
       name: 'xterm-256color',
-      cols: INITIAL_COLS,
-      rows: INITIAL_ROWS,
-      cwd,
+      cols: session.cols,
+      rows: session.rows,
+      cwd: session.cwd,
       env,
     });
+    const current = () => session.ptyProcess === ptyProcess;
 
     const stateDetector = new StateDetector(
       (newState: SessionState) => {
-        if (newState !== session.status) {
+        if (current() && newState !== session.status) {
           session.status = newState;
-          this.emit('state-change', id, newState);
+          this.emit('state-change', session.id, newState);
         }
       },
       (detail) => {
         // Log all non-working transitions
         this.transitionLogger.log({
           timestamp: new Date().toISOString(),
-          sessionId: id,
+          sessionId: session.id,
           sessionName: session.name,
           from: detail.from,
           to: detail.to,
@@ -117,38 +168,28 @@ class SessionManager extends EventEmitter {
           trigger: detail.trigger,
         });
       },
-      { cols: INITIAL_COLS, rows: INITIAL_ROWS },
+      { cols: session.cols, rows: session.rows },
     );
 
-    const session: Session = {
-      id,
-      name,
-      cwd,
-      ptyProcess,
-      status: 'idle',
-      buffer: '',
-      stateDetector,
-      claudeSessionId,
-    };
-
     ptyProcess.onData((data: string) => {
+      if (!current()) return;
       session.buffer += data;
       // Cap buffer at 1MB to prevent memory issues
       if (session.buffer.length > 1024 * 1024) {
         session.buffer = session.buffer.slice(-512 * 1024);
       }
-      this.emit('output', id, data);
-      session.stateDetector.feed(data);
+      this.emit('output', session.id, data);
+      stateDetector.feed(data);
     });
 
     ptyProcess.onExit(({ exitCode }: { exitCode: number }) => {
+      if (!current()) return;
       session.status = 'done';
-      this.emit('state-change', id, 'done');
-      this.emit('exit', id, exitCode);
+      this.emit('state-change', session.id, 'done');
+      this.emit('exit', session.id, exitCode);
     });
 
-    this.sessions.set(id, session);
-    return session;
+    return { ptyProcess, stateDetector };
   }
 
   write(id: string, data: string): void {
@@ -172,6 +213,8 @@ class SessionManager extends EventEmitter {
   resize(id: string, cols: number, rows: number): void {
     const session = this.sessions.get(id);
     if (session && session.status !== 'done') {
+      session.cols = cols;
+      session.rows = rows;
       session.ptyProcess.resize(cols, rows);
       // Keep the detector's headless screen in sync so wrapping matches
       // what the real terminal renders.

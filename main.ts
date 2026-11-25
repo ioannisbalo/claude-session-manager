@@ -110,6 +110,12 @@ function createWindow(): void {
       submenu: [
         { role: 'about', label: `About ${appName}` },
         { type: 'separator' },
+        {
+          // The way a Claude Code update reaches running sessions: the binary is resolved at spawn.
+          label: 'Restart All Sessions',
+          click: () => mainWindow?.webContents.send('restart-all-sessions'),
+        },
+        { type: 'separator' },
         { role: 'hide', label: `Hide ${appName}` },
         { role: 'hideOthers' },
         { role: 'unhide' },
@@ -169,6 +175,66 @@ function createWindow(): void {
 
   sessionManager.on('exit', (sessionId: string, exitCode: number) => {
     if (!win.isDestroyed()) win.webContents.send('session:exit', sessionId, exitCode);
+  });
+
+  // --- Restart: a fresh process resuming the same conversation ---
+
+  // A session mid-turn loses that turn when its process is replaced, so it is confirmed first.
+  const isBusy = (s: Session) => s.status === 'working' || s.status === 'needs-input';
+
+  // Emitted synchronously by restartSession, so it reaches the renderer before the new process's
+  // first output (a later tick): the old screen is cleared before anything new is written to it.
+  sessionManager.on('restarted', (sessionId: string) => {
+    if (!win.isDestroyed()) win.webContents.send('session:restarted', sessionId);
+  });
+
+  ipcMain.handle('session:restart', async (
+    _event: IpcMainInvokeEvent, sessionId: string,
+  ): Promise<'restarted' | 'cancelled' | 'refused'> => {
+    const session = sessionManager!.sessions.get(sessionId);
+    if (!session?.claudeSessionId) return 'refused';
+    if (isBusy(session)) {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question',
+        buttons: ['Restart', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        message: `Restart "${session.name}"?`,
+        detail: 'It is in the middle of a turn, which will be lost. The conversation itself is resumed.',
+      });
+      if (response !== 0) return 'cancelled';
+    }
+    return sessionManager!.restartSession(sessionId) ? 'restarted' : 'refused';
+  });
+
+  // Running sessions only: an exited one is restarted from its own row when it is wanted back.
+  ipcMain.handle('session:restart-all', async (): Promise<{ restarted: number; unknown: number; cancelled: boolean }> => {
+    const running = sessionManager!.getSessions().filter(s => s.status !== 'done');
+    const known = running.filter(s => s.claudeSessionId);
+    const unknown = running.length - known.length;
+    const busy = known.filter(isBusy);
+    let targets = known;
+
+    if (busy.length > 0) {
+      const idle = known.length - busy.length;
+      const buttons = idle > 0
+        ? [`Restart the ${idle} idle only`, 'Restart all', 'Cancel']
+        : ['Restart all', 'Cancel'];
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question',
+        buttons,
+        defaultId: 0,
+        cancelId: buttons.length - 1,
+        message: `${busy.length} of ${known.length} sessions ${busy.length === 1 ? 'is' : 'are'} in the middle of a turn`,
+        detail: 'Restarting one loses its current turn; its conversation is resumed either way.',
+      });
+      if (response === buttons.length - 1) return { restarted: 0, unknown, cancelled: true };
+      if (idle > 0 && response === 0) targets = known.filter(s => !isBusy(s));
+    }
+
+    let restarted = 0;
+    for (const s of targets) if (sessionManager!.restartSession(s.id)) restarted++;
+    return { restarted, unknown, cancelled: false };
   });
 
   // Keyboard shortcuts. Handled here (not the renderer) so xterm.js can't swallow them.
