@@ -610,6 +610,8 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     if (task.type) header.dataset.taskType = task.type;
 
     const btn = STATUS_BUTTON[task.status];
+    // Offered on done tasks only: a task in progress gets a new session with +.
+    const restorable = task.status === 'done' ? (task.claudeSessions?.length ?? 0) : 0;
     // The status button is LAST on purpose. The row is right-packed, so an
     // element's distance from the right edge depends only on what follows it:
     // with the hover-only buttons after it, revealing them shifted the status
@@ -622,6 +624,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       <button class="task-session-btn" title="New session for this task">+</button>
       <button class="group-rename-btn" title="Rename task">✎</button>
       <button class="task-delete-btn" title="Delete task (its worktrees are removed, sessions are kept)">&times;</button>
+      ${restorable ? `<button class="task-restore-btn" title="Reopen with its ${restorable} conversation${restorable === 1 ? '' : 's'}">⟲</button>` : ''}
       <button class="task-status-btn" title="${btn.title}">${btn.glyph}</button>
     `;
 
@@ -776,11 +779,11 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
   }
 
   /** The branch-name clash both paths share: two tasks that would want one branch. */
-  function reportBranchClash(task: Task): boolean {
-    const clash = otherTaskWithSameBranch(task);
+  function reportBranchClash(task: Task, branch: string): boolean {
+    const clash = otherTaskWithSameBranch(task, branch);
     if (!clash) return false;
     showNotice(
-      `"${task.title}" and "${clash.title}" both want the branch "${TaskLogic.taskBranchName(task)}". ` +
+      `"${task.title}" and "${clash.title}" both want the branch "${branch}". ` +
       'Nothing was changed and no session was started. Set a ticketKey on one of them, ' +
       'or change its title, so the two branch names differ.',
       'error', 0,
@@ -793,14 +796,18 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     return new Promise<void>(r => requestAnimationFrame(() => setTimeout(r, 0)));
   }
 
-  async function prepareWorktreeRoot(task: Task): Promise<string | null> {
-    if (reportBranchClash(task)) return null;
+  /**
+   * `branch` is the task's derived branch for a new session, or the branch a conversation
+   * recorded when one is reopened — which is what puts the worktrees back at the same paths.
+   */
+  async function prepareWorktreeRoot(task: Task, branch: string): Promise<string | null> {
+    if (reportBranchClash(task, branch)) return null;
     showNotice('Creating worktrees\u2026 this can take a few seconds', 'info', 0);
     await yieldToPaint();
 
     let result: WorktreeResult;
     try {
-      result = await createTaskWorktreesFor(task);
+      result = await createTaskWorktreesFor(task, branch);
     } catch (err) {
       result = { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -843,7 +850,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
    * so one session sees every repo. Nothing here copies or rebuilds an environment — the link
    * target is the checkout the user already has configured.
    */
-  async function prepareInPlaceRoot(task: Task): Promise<string | null> {
+  async function prepareInPlaceRoot(task: Task, branch: string): Promise<string | null> {
     const repos = task.repos ?? [];
 
     // Detection is automatic, the action is not: switching this repo under a running session
@@ -858,14 +865,14 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       );
       return null;
     }
-    if (reportBranchClash(task)) return null;
+    if (reportBranchClash(task, branch)) return null;
 
     showNotice('Switching branches\u2026 this can take a few seconds', 'info', 0);
     await yieldToPaint();
 
     let result: CheckoutResponse;
     try {
-      result = await window.api.checkoutBranches(repos, TaskLogic.taskBranchName(task));
+      result = await window.api.checkoutBranches(repos, branch);
     } catch (err) {
       result = { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -886,7 +893,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
 
     let assembled: WorkspaceResponse;
     try {
-      assembled = await window.api.assembleWorkspace(task.id, TaskLogic.taskBranchName(task), repos);
+      assembled = await window.api.assembleWorkspace(task.id, branch, repos);
     } catch (err) {
       assembled = { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -894,7 +901,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       // The branches are switched and stay switched: they are the user's own checkouts on their
       // own branch, which is a perfectly good state to be left in, not something to undo.
       showNotice(
-        `The repositories are on "${TaskLogic.taskBranchName(task)}", but the workspace that puts them ` +
+        `The repositories are on "${branch}", but the workspace that puts them ` +
         `under one directory could not be assembled, so no session was started.\n${assembled.error}`,
         'error', 0,
       );
@@ -908,6 +915,117 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
     return sessionRootFor(task, repos, assembled.path);
   }
 
+  /**
+   * Reopen a done task with the conversations it recorded, and move it back to Doing.
+   *
+   * Transcripts are checked first, so a task whose conversations are all gone does not have its
+   * branches switched for nothing. Conversations the app prepared a branch for are resumed only
+   * after the task's root is rebuilt on the RECORDED branch, and only if that root is the
+   * directory they ran in: Claude finds a conversation by its directory, and a mismatch means the
+   * task's repos changed since — resuming elsewhere would hand the session the wrong files.
+   */
+  async function restoreTaskConversations(task: Task): Promise<void> {
+    const records = task.claudeSessions ?? [];
+    let available: string[];
+    try {
+      available = await window.api.availableConversations(records.map(r => r.uuid));
+    } catch {
+      available = [];
+    }
+
+    const openByConversation = new Map<string, string>();
+    for (const [id, s] of sessions) {
+      if (s.status !== 'done' && s.claudeSessionId) openByConversation.set(s.claudeSessionId, id);
+    }
+    const plan = TaskLogic.planRestore(task, openByConversation, new Set(available));
+
+    if (plan.prepared.length === 0 && plan.direct.length === 0) {
+      if (plan.open.length > 0) {
+        switchToSession(plan.open[0]);
+        return;
+      }
+      showNotice(
+        `Nothing to reopen: Claude no longer has the transcripts of "${task.title}"’s conversations. ` +
+        'It deletes them after cleanupPeriodDays (30 by default).',
+        'warn', 0,
+      );
+      return;
+    }
+
+    let root: string | null = null;
+    if (plan.prepared.length > 0 && plan.branch) {
+      root = task.useWorktree
+        ? await prepareWorktreeRoot(task, plan.branch)
+        : await prepareInPlaceRoot(task, plan.branch);
+      if (root === null) return; // the preparer has already explained why
+    }
+
+    const opened: string[] = [];
+    const moved: ClaudeSessionRecord[] = [];
+    const failed: ClaudeSessionRecord[] = [];
+    const resume = async (record: ClaudeSessionRecord): Promise<void> => {
+      let session: SessionInfo | null = null;
+      try {
+        session = await window.api.createSessionAt(record.cwd, { resume: record.uuid });
+      } catch { /* reported below */ }
+      if (!session) {
+        failed.push(record);
+        return;
+      }
+      sessions.set(session.id, session);
+      attachSessionToTask(session.id, task.id); // already recorded; the first record is kept
+      opened.push(session.id);
+    };
+    for (const record of plan.prepared) {
+      if (record.cwd === root) await resume(record);
+      else moved.push(record);
+    }
+    for (const record of plan.direct) await resume(record);
+
+    // A rebuilt root belongs to a task in progress, even if nothing could be resumed in it.
+    if (opened.length > 0 || root !== null) TaskLogic.setTaskStatus(task, 'doing', Date.now());
+    renderSidebar();
+    scheduleSave();
+    const focus = opened[opened.length - 1] ?? plan.open[0];
+    if (focus) switchToSession(focus);
+
+    const plural = (n: number) => (n === 1 ? ' was' : 's were');
+    const problems: string[] = [];
+    if (moved.length > 0) {
+      problems.push(
+        `${moved.length} conversation${plural(moved.length)} not reopened: they ran in ` +
+        `${moved.map(r => r.cwd).join(', ')}, but this task now opens in ${root}, so its repositories changed since.`,
+      );
+    }
+    if (plan.otherBranch.length > 0) {
+      const branches = [...new Set(plan.otherBranch.map(r => r.branch))].join(', ');
+      problems.push(
+        `${plan.otherBranch.length} conversation${plural(plan.otherBranch.length)} left alone: they ran on ` +
+        `${branches}, and a checkout holds one branch at a time.`,
+      );
+    }
+    if (failed.length > 0) {
+      problems.push(
+        `${failed.length} conversation${plural(failed.length)} not reopened: ` +
+        `${failed.map(r => r.cwd).join(', ')} no longer exists.`,
+      );
+    }
+    if (plan.missing.length > 0) {
+      problems.push(
+        `${plan.missing.length} conversation${plural(plan.missing.length)} gone: Claude deletes transcripts ` +
+        'after cleanupPeriodDays (30 by default).',
+      );
+    }
+    if (problems.length > 0) showNotice(problems.join('\n'), 'warn', 0);
+  }
+
+    header.querySelector('.task-restore-btn')?.addEventListener('click', (e: Event) => {
+      e.stopPropagation();
+      if (taskOpsInFlight.has(task.id)) return;
+      taskOpsInFlight.add(task.id);
+      void restoreTaskConversations(task).finally(() => taskOpsInFlight.delete(task.id));
+    });
+
     (header.querySelector('.task-session-btn') as HTMLElement).addEventListener('click', async (e: MouseEvent) => {
       e.stopPropagation();
       const guarded = !!task.repos?.length;
@@ -917,13 +1035,15 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       }
       try {
         let session: SessionInfo | null;
+        let branch: string | undefined; // set only when this flow prepares one
         if (!task.repos?.length) {
           hideNotice(); // a previous task's failure must not sit beside a session that just opened
           session = await window.api.createSession();
         } else {
+          branch = TaskLogic.taskBranchName(task);
           const root = task.useWorktree
-            ? await prepareWorktreeRoot(task)
-            : await prepareInPlaceRoot(task);
+            ? await prepareWorktreeRoot(task, branch)
+            : await prepareInPlaceRoot(task, branch);
           if (root === null) return; // the preparer has already explained why
           let spawnError = '';
           try {
@@ -943,7 +1063,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
         }
         if (!session) return;
         sessions.set(session.id, session);
-        attachSessionToTask(session.id, task.id);
+        attachSessionToTask(session.id, task.id, branch);
         renderSidebar();
         scheduleSave();
         switchToSession(session.id);
@@ -956,6 +1076,7 @@ document.getElementById('new-session-btn')!.addEventListener('click', createNewS
       const cls = (e.target as HTMLElement).classList;
       if (cls.contains('group-rename-btn') || cls.contains('task-status-btn')) return;
       if (cls.contains('task-delete-btn') || cls.contains('task-session-btn')) return;
+      if (cls.contains('task-restore-btn')) return;
       if (cls.contains('session-rename-input')) return;
       task.collapsed = !task.collapsed;
       renderSidebar();

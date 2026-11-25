@@ -57,6 +57,7 @@ interface ElectronAPI {
   getLogPath(): Promise<string>;
   createSessionAt(cwd: string, options?: { continue?: boolean; resume?: string }): Promise<SessionInfo | null>;
   removeWorktrees(worktrees: TaskWorktree[]): Promise<WorktreeRemovalFailure[]>;
+  availableConversations(ids: string[]): Promise<string[]>;
   createWorktrees(taskId: string, branch: string, repos: string[], existing: TaskWorktree[]): Promise<WorktreeResult>;
   checkoutBranches(repos: string[], branch: string): Promise<CheckoutResponse>;
   assembleWorkspace(taskId: string, branch: string, repos: string[]): Promise<WorkspaceResponse>;
@@ -130,7 +131,16 @@ interface Task {
   claudeSessions?: ClaudeSessionRecord[];
 }
 
-interface ClaudeSessionRecord { uuid: string; cwd: string }
+interface ClaudeSessionRecord { uuid: string; cwd: string; branch?: string }
+
+interface RestorePlan {
+  branch?: string;
+  prepared: ClaudeSessionRecord[];
+  direct: ClaudeSessionRecord[];
+  open: string[];
+  otherBranch: ClaudeSessionRecord[];
+  missing: ClaudeSessionRecord[];
+}
 
 interface AppState {
   tasks: Map<string, Task>;
@@ -178,6 +188,7 @@ declare const TaskLogic: {
   ): { other: Task; repo: string } | undefined;
   migrateSavedState(raw: unknown, now: number): SavedState;
   taskBranchName(task: Pick<Task, 'id' | 'title' | 'ticketKey'>): string;
+  planRestore(task: Task, openByConversation: Map<string, string>, available: Set<string>): RestorePlan;
 };
 
 // TerminalWrapper is declared in terminal.ts and loaded via script tag before app.ts

@@ -2,6 +2,17 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Whether a value has the shape of a Claude conversation id. Ids reach the app from a state file
+ * that may be hand-edited and over IPC, and end up in a CLI argv and in a file path, so nothing
+ * else is ever passed on.
+ */
+export function isConversationId(value: unknown): value is string {
+  return typeof value === 'string' && UUID.test(value);
+}
+
 /** Where Claude Code keeps one directory of transcripts per working directory. */
 export function claudeProjectsDir(): string {
   const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -17,6 +28,7 @@ export function claudeProjectsDir(): string {
  * Claude's private encoding of the path, and a conversation id is unique on its own.
  */
 export function transcriptExists(uuid: string, projectsDir: string = claudeProjectsDir()): boolean {
+  if (!isConversationId(uuid)) return false;
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(projectsDir, { withFileTypes: true });

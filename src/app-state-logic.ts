@@ -27,8 +27,13 @@ export interface TaskFields {
  * Unlike sessionIds, which name live PTYs and are pruned when one closes, these outlive their
  * sessions: that is what lets a done task hand its conversations back. `cwd` matters because
  * Claude looks a conversation up by the directory it was started in.
+ *
+ * `branch` is the branch the app prepared for the session, absent when it prepared none (a task
+ * without repos, or a session dragged in from elsewhere). It is recorded rather than re-derived
+ * because the branch name — and with it the workspace and worktree paths — comes from the title,
+ * so a task renamed after closing would otherwise reopen on a new, empty branch.
  */
-export interface ClaudeSessionRecord { uuid: string; cwd: string }
+export interface ClaudeSessionRecord { uuid: string; cwd: string; branch?: string }
 
 /** A git worktree a task has checked out, one per repo. */
 export interface TaskWorktree { repo: string; path: string; branch: string }
@@ -360,6 +365,58 @@ function recordConversation(state: AppState, target: Task, conversation: ClaudeS
   target.claudeSessions = records;
 }
 
+/** What reopening a task's conversations will do, decided before anything is touched. */
+export interface RestorePlan {
+  /** The branch to prepare before resuming `prepared`. Absent when nothing needs preparing. */
+  branch?: string;
+  /** Resumed after the task's root is rebuilt on `branch`. */
+  prepared: ClaudeSessionRecord[];
+  /** Resumed where they ran, with nothing prepared: the app never chose their branch. */
+  direct: ClaudeSessionRecord[];
+  /** Live session ids already holding one of the conversations; switched to, not resumed again. */
+  open: string[];
+  /** Recorded on an older branch. A checkout holds one branch, so these are left for the user. */
+  otherBranch: ClaudeSessionRecord[];
+  /** Claude no longer has a transcript for these, so there is nothing to resume. */
+  missing: ClaudeSessionRecord[];
+}
+
+/**
+ * Decide how to reopen a task's recorded conversations.
+ *
+ * The branch is the newest resumable record's: the task's latest work. A task without repos
+ * prepares nothing, whatever its records say — there is no checkout for a branch to apply to.
+ *
+ * `openByConversation` maps a conversation id to the running session holding it, and
+ * `available` is the set of ids that still have a transcript.
+ */
+export function planRestore(
+  task: Task,
+  openByConversation: Map<string, string>,
+  available: Set<string>,
+): RestorePlan {
+  const plan: RestorePlan = { prepared: [], direct: [], open: [], otherBranch: [], missing: [] };
+  const hasRepos = (task.repos?.length ?? 0) > 0;
+  const resumable: ClaudeSessionRecord[] = [];
+
+  for (const record of task.claudeSessions ?? []) {
+    const open = openByConversation.get(record.uuid);
+    if (open !== undefined) plan.open.push(open);
+    else if (!available.has(record.uuid)) plan.missing.push(record);
+    else resumable.push(record);
+  }
+
+  const branch = hasRepos ? [...resumable].reverse().find(r => r.branch)?.branch : undefined;
+  if (branch !== undefined) plan.branch = branch;
+
+  for (const record of resumable) {
+    if (!hasRepos || !record.branch) plan.direct.push(record);
+    else if (record.branch === branch) plan.prepared.push(record);
+    else plan.otherBranch.push(record);
+  }
+  return plan;
+}
+
 /** Git ref-safe slug length; longer titles are cut back to a word boundary. */
 const SLUG_MAX_LENGTH = 40;
 
@@ -458,9 +515,9 @@ function toSession(raw: Record<string, unknown>): SavedSession | null {
 }
 
 function toConversation(raw: Record<string, unknown>): ClaudeSessionRecord | null {
-  const { uuid, cwd } = raw;
+  const { uuid, cwd, branch } = raw;
   if (typeof uuid !== 'string' || typeof cwd !== 'string' || uuid === '' || cwd === '') return null;
-  return { uuid, cwd };
+  return typeof branch === 'string' && branch !== '' ? { uuid, cwd, branch } : { uuid, cwd };
 }
 
 /**

@@ -25,6 +25,8 @@ import {
   TaskWorktree,
   taskSlug,
   taskBranchName,
+  planRestore,
+  ClaudeSessionRecord,
 } from './app-state-logic';
 
 function createState(overrides?: Partial<AppState>): AppState {
@@ -487,6 +489,20 @@ describe('app-state-logic', () => {
           }],
         }, 0);
         expect(result.tasks[0].claudeSessions).toEqual([{ uuid, cwd: '/a' }]);
+      });
+
+      it('keeps a record\'s branch, and drops an empty one without dropping the record', () => {
+        const result = migrateSavedState({
+          version: 2, taskCounter: 1, sessions: [],
+          tasks: [{
+            id: 't1', title: 'T', status: 'done', sessionIds: [],
+            claudeSessions: [{ uuid, cwd: '/a', branch: 'b1' }, { uuid: 'other', cwd: '/a', branch: '' }],
+          }],
+        }, 0);
+        expect(result.tasks[0].claudeSessions).toEqual([
+          { uuid, cwd: '/a', branch: 'b1' },
+          { uuid: 'other', cwd: '/a' },
+        ]);
       });
 
       it('leaves no key on a task whose records were all malformed', () => {
@@ -1036,6 +1052,27 @@ describe('app-state-logic', () => {
         expect(task.claudeSessions).toEqual([conv]);
       });
 
+      it('records the branch the conversation ran on', () => {
+        const state = createState();
+        const task = createTask(state, 'task', 'doing', 0);
+
+        attachSessionToTask(state, 's1', task.id, { ...conv, branch: 'KEY-1-task' });
+
+        expect(task.claudeSessions).toEqual([{ ...conv, branch: 'KEY-1-task' }]);
+      });
+
+      it('keeps the first record of a conversation when it is attached again', () => {
+        // A restored session is re-attached after the task may have been renamed;
+        // the branch it ran on is the one already recorded, not the new name.
+        const state = createState();
+        const task = createTask(state, 'task', 'doing', 0);
+        attachSessionToTask(state, 's1', task.id, { ...conv, branch: 'old-name' });
+
+        attachSessionToTask(state, 's2', task.id, { ...conv, branch: 'new-name' });
+
+        expect(task.claudeSessions).toEqual([{ ...conv, branch: 'old-name' }]);
+      });
+
       it('leaves no key when there is no conversation to record', () => {
         const state = createState();
         const task = createTask(state, 'task', 'doing', 0);
@@ -1147,5 +1184,81 @@ describe('taskBranchName', () => {
   it('falls back to the task id when the title slugifies to nothing', () => {
     expect(taskBranchName({ id: 'task-7', title: '!!! ???' })).toBe('task-7');
     expect(taskBranchName({ id: 'task-7', title: '!!!', ticketKey: 'BLOC-1' })).toBe('BLOC-1-task-7');
+  });
+});
+
+describe('planRestore', () => {
+  const rec = (uuid: string, branch?: string, cwd = '/ws'): ClaudeSessionRecord =>
+    branch === undefined ? { uuid, cwd } : { uuid, cwd, branch };
+
+  function repoTask(records: ClaudeSessionRecord[]): Task {
+    return { ...makeTask('t1', []), status: 'done', repos: ['/r1', '/r2'], claudeSessions: records };
+  }
+
+  const all = (...ids: string[]) => new Set(ids);
+
+  it('resumes every available conversation on the newest branch, oldest first', () => {
+    const task = repoTask([rec('a', 'b1'), rec('b', 'b1')]);
+
+    const plan = planRestore(task, new Map(), all('a', 'b'));
+
+    expect(plan.branch).toBe('b1');
+    expect(plan.prepared.map(r => r.uuid)).toEqual(['a', 'b']);
+    expect(plan.direct).toEqual([]);
+  });
+
+  it('reports conversations whose transcript is gone, and takes the branch from what remains', () => {
+    const task = repoTask([rec('a', 'b1'), rec('b', 'b2')]);
+
+    const plan = planRestore(task, new Map(), all('a'));
+
+    expect(plan.missing.map(r => r.uuid)).toEqual(['b']);
+    expect(plan.branch).toBe('b1');
+    expect(plan.prepared.map(r => r.uuid)).toEqual(['a']);
+  });
+
+  it('points at the session already holding a conversation instead of resuming it twice', () => {
+    const task = repoTask([rec('a', 'b1'), rec('b', 'b1')]);
+
+    const plan = planRestore(task, new Map([['a', 's7']]), all('a', 'b'));
+
+    expect(plan.open).toEqual(['s7']);
+    expect(plan.prepared.map(r => r.uuid)).toEqual(['b']);
+  });
+
+  it('sets aside conversations from an older branch: one checkout cannot hold two', () => {
+    const task = repoTask([rec('a', 'old'), rec('b', 'new')]);
+
+    const plan = planRestore(task, new Map(), all('a', 'b'));
+
+    expect(plan.branch).toBe('new');
+    expect(plan.prepared.map(r => r.uuid)).toEqual(['b']);
+    expect(plan.otherBranch.map(r => r.uuid)).toEqual(['a']);
+  });
+
+  it('resumes a conversation with no recorded branch where it ran, preparing nothing for it', () => {
+    // A session dragged onto the task from elsewhere: the app never chose its branch.
+    const task = repoTask([rec('a', undefined, '/elsewhere'), rec('b', 'b1')]);
+
+    const plan = planRestore(task, new Map(), all('a', 'b'));
+
+    expect(plan.direct.map(r => r.uuid)).toEqual(['a']);
+    expect(plan.prepared.map(r => r.uuid)).toEqual(['b']);
+  });
+
+  it('prepares nothing for a task without repositories', () => {
+    const task: Task = { ...repoTask([rec('a', 'b1')]), repos: undefined };
+
+    const plan = planRestore(task, new Map(), all('a'));
+
+    expect(plan.branch).toBeUndefined();
+    expect(plan.direct.map(r => r.uuid)).toEqual(['a']);
+    expect(plan.prepared).toEqual([]);
+  });
+
+  it('has nothing to do for a task with no recorded conversations', () => {
+    const plan = planRestore(makeTask('t1', []), new Map(), all());
+
+    expect(plan).toEqual({ prepared: [], direct: [], open: [], otherBranch: [], missing: [] });
   });
 });

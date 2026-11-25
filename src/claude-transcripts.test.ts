@@ -30,6 +30,14 @@ describe('transcriptExists', () => {
     expect(transcriptExists(id, projectsDir)).toBe(false);
   });
 
+  it('never looks up something that is not a conversation id', () => {
+    // The id arrives over IPC and becomes part of a path, so a traversal must not
+    // be able to probe for arbitrary .jsonl files.
+    fs.mkdirSync(path.join(projectsDir, 'p'));
+    fs.writeFileSync(path.join(projectsDir, 'secret.jsonl'), '{}\n');
+    expect(transcriptExists('../secret', projectsDir)).toBe(false);
+  });
+
   it('is false when the projects directory does not exist', () => {
     expect(transcriptExists(id, path.join(projectsDir, 'missing'))).toBe(false);
   });

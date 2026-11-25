@@ -125,12 +125,13 @@ function removeTask(taskId: string): void {
 
 /**
  * Attach a session to a task, moving it off any task it already belongs to. Its conversation, when
- * known, is recorded on the task so the task can reopen it after the session is gone.
+ * known, is recorded on the task so the task can reopen it after the session is gone. `branch` is
+ * the branch the app prepared for the session; pass it only when the app actually prepared one.
  */
-function attachSessionToTask(sessionId: string, taskId: string): void {
+function attachSessionToTask(sessionId: string, taskId: string, branch?: string): void {
   const session = sessions.get(sessionId);
-  const conversation = session?.claudeSessionId
-    ? { uuid: session.claudeSessionId, cwd: session.cwd }
+  const conversation: ClaudeSessionRecord | undefined = session?.claudeSessionId
+    ? { uuid: session.claudeSessionId, cwd: session.cwd, ...(branch ? { branch } : {}) }
     : undefined;
   TaskLogic.attachSessionToTask(appState, sessionId, taskId, conversation);
 }
@@ -143,8 +144,7 @@ function attachSessionToTask(sessionId: string, taskId: string): void {
  * branch already bearing it is either one of this task's own earlier attempts or a leftover
  * from one that failed part-way, and both want reusing rather than a dead end.
  */
-function otherTaskWithSameBranch(task: Task): Task | undefined {
-  const branch = TaskLogic.taskBranchName(task);
+function otherTaskWithSameBranch(task: Task, branch: string = TaskLogic.taskBranchName(task)): Task | undefined {
   for (const other of appState.tasks.values()) {
     if (other.id !== task.id && TaskLogic.taskBranchName(other) === branch) return other;
   }
@@ -152,11 +152,11 @@ function otherTaskWithSameBranch(task: Task): Task | undefined {
 }
 
 /**
- * Create the task's worktrees on its branch. The branch comes from taskBranchName, which
- * sanitises the stored ticket key; task.ticketKey must never be read directly for this.
+ * Create the task's worktrees on `branch`: taskBranchName, which sanitises the stored ticket key
+ * (task.ticketKey must never be read directly for this), or a branch a conversation recorded.
  */
-function createTaskWorktreesFor(task: Task): Promise<WorktreeResult> {
-  return window.api.createWorktrees(task.id, TaskLogic.taskBranchName(task), task.repos ?? [], task.worktrees ?? []);
+function createTaskWorktreesFor(task: Task, branch: string): Promise<WorktreeResult> {
+  return window.api.createWorktrees(task.id, branch, task.repos ?? [], task.worktrees ?? []);
 }
 
 /**

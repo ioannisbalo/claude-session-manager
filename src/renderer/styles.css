@@ -454,6 +454,7 @@ html, body {
 
 
 .task-delete-btn,
+.task-restore-btn,
 .task-session-btn {
   background: none;
   border: none;
@@ -464,7 +465,8 @@ html, body {
 }
 
 .task-delete-btn:hover { color: var(--red, #f38ba8); }
-.task-session-btn:hover { color: var(--accent); }
+.task-session-btn:hover,
+.task-restore-btn:hover { color: var(--accent); }
 
 /* Drag handle on the sidebar's trailing edge. Sits inside the sidebar so it
    does not disturb the flex layout, and is excluded from the window drag
@@ -649,10 +651,12 @@ html, body {
    the space the title is meant to get back. */
 .session-group-header .task-session-btn,
 .session-group-header .group-rename-btn,
+.session-group-header .task-restore-btn,
 .session-group-header .task-delete-btn { display: none; }
 
 .session-group-header:hover .task-session-btn,
 .session-group-header:hover .group-rename-btn,
+.session-group-header:hover .task-restore-btn,
 .session-group-header:hover .task-delete-btn { display: inline-block; }
 
 /* The collapse triangle doubles as the task's type colour. Untyped tasks

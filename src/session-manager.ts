@@ -5,7 +5,7 @@ import path from 'path';
 import * as pty from 'node-pty';
 import StateDetector, { SessionState } from './state-detector';
 import TransitionLogger from './transition-logger';
-import { transcriptExists } from './claude-transcripts';
+import { isConversationId, transcriptExists } from './claude-transcripts';
 
 function resolveShellPath(): string {
   try {
@@ -40,8 +40,6 @@ export interface CreateSessionOptions {
   resume?: string;
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 let nextId = 1;
 
 const INITIAL_COLS = 120;
@@ -69,7 +67,7 @@ class SessionManager extends EventEmitter {
    */
   private claudeArgs(options?: CreateSessionOptions): { args: string[]; claudeSessionId?: string } {
     const resume = options?.resume;
-    if (resume !== undefined && UUID.test(resume)) {
+    if (isConversationId(resume)) {
       return this.hasTranscript(resume)
         ? { args: ['--resume', resume], claudeSessionId: resume }
         : { args: ['--session-id', resume], claudeSessionId: resume };

@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('api', {
   getLogPath: (): Promise<string> => ipcRenderer.invoke('session:log-path'),
 
   createSessionAt: (cwd: string, options?: { continue?: boolean; resume?: string }): Promise<unknown> => ipcRenderer.invoke('session:create-at', cwd, options),
+  availableConversations: (ids: string[]): Promise<string[]> => ipcRenderer.invoke('conversation:available', ids),
   createWorktrees: (taskId: string, branch: string, repos: string[], existing: unknown[]): Promise<unknown> =>
     ipcRenderer.invoke('worktree:create', taskId, branch, repos, existing),
   removeWorktrees: (worktrees: unknown[]): Promise<unknown> => ipcRenderer.invoke('worktree:remove', worktrees),

@@ -3,6 +3,7 @@ import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import SessionManager, { CreateSessionOptions, Session } from './src/session-manager';
+import { isConversationId, transcriptExists } from './src/claude-transcripts';
 import NotificationService from './src/notification';
 import { createTaskWorktrees, removeTaskWorktrees, worktreeRoot, WorktreeError } from './src/worktree';
 import { checkoutTaskBranches } from './src/branch';
@@ -270,6 +271,13 @@ function createWindow(): void {
 
   ipcMain.handle('session:log-path', () => {
     return sessionManager!.getTransitionLogPath();
+  });
+
+  // Which of these conversation ids Claude can still resume. Checked before a restore prepares
+  // anything, so a task whose transcripts are gone does not have its branches switched for nothing.
+  ipcMain.handle('conversation:available', (_event: IpcMainInvokeEvent, ids: unknown): string[] => {
+    if (!Array.isArray(ids)) return [];
+    return ids.filter((id): id is string => isConversationId(id) && transcriptExists(id));
   });
 
   // Create session at a specific cwd (no directory picker)
