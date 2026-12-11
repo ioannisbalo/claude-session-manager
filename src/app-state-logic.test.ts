@@ -27,6 +27,7 @@ import {
   taskBranchName,
   planRestore,
   ClaudeSessionRecord,
+  importInboxTask,
 } from './app-state-logic';
 
 function createState(overrides?: Partial<AppState>): AppState {
@@ -1274,5 +1275,101 @@ describe('planRestore', () => {
     const plan = planRestore(makeTask('t1', []), new Map(), all());
 
     expect(plan).toEqual({ prepared: [], direct: [], open: [], otherBranch: [], missing: [] });
+  });
+});
+
+describe('importInboxTask', () => {
+  const full = {
+    title: '  Add fee to external notification  ',
+    ticketKey: 'BLOC-6812',
+    type: 'feature',
+    status: 'doing',
+    description: 'Include the network fee.',
+    links: ['https://bitpanda.atlassian.net/browse/BLOC-6812'],
+    repos: ['/Users/me/repo'],
+  };
+
+  it('creates a task from every field it understands', () => {
+    const state = createState();
+
+    const outcome = importInboxTask(state, full, 500);
+
+    expect(outcome.kind).toBe('imported');
+    const task = outcome.kind === 'imported' ? outcome.task : undefined;
+    expect(task).toMatchObject({
+      title: 'Add fee to external notification',
+      status: 'doing',
+      ticketKey: 'BLOC-6812',
+      type: 'feature',
+      description: 'Include the network fee.',
+      links: ['https://bitpanda.atlassian.net/browse/BLOC-6812'],
+      repos: ['/Users/me/repo'],
+      createdAt: 500,
+    });
+    expect(state.tasks.get(task!.id)).toBe(task);
+  });
+
+  it('puts a task in the backlog when no status is given', () => {
+    const state = createState();
+
+    const outcome = importInboxTask(state, { title: 'Later' }, 0);
+
+    expect(outcome.kind === 'imported' && outcome.task.status).toBe('backlog');
+  });
+
+  it('skips a ticket that already has a task, whatever the key\'s case', () => {
+    // Running the skill twice must not create the task twice.
+    const state = createState();
+    const existing = createTask(state, 'Existing', 'done', 0, { ticketKey: 'BLOC-6812' });
+
+    const outcome = importInboxTask(state, { ...full, ticketKey: 'bloc-6812' }, 0);
+
+    expect(outcome).toEqual({ kind: 'duplicate', task: existing });
+    expect(state.tasks.size).toBe(1);
+  });
+
+  it('rejects a message without a title', () => {
+    for (const raw of [{}, { title: '' }, { title: '   ' }, { title: 42 }, null, 'text', []]) {
+      expect(importInboxTask(createState(), raw, 0).kind).toBe('invalid');
+    }
+  });
+
+  it('rejects a status a new task cannot have', () => {
+    // done is not a place to create work; a typo is a bug in the sender worth surfacing.
+    for (const status of ['done', 'Doing', 'todo', 7]) {
+      expect(importInboxTask(createState(), { title: 'T', status }, 0).kind).toBe('invalid');
+    }
+  });
+
+  it('drops optional fields of the wrong shape, keeping the task', () => {
+    const state = createState();
+
+    const outcome = importInboxTask(state, {
+      title: 'T', type: 'epic', ticketKey: '', description: 3, links: ['ok', 5], repos: 'nope',
+    }, 0);
+
+    expect(outcome.kind).toBe('imported');
+    const task = outcome.kind === 'imported' ? outcome.task : undefined;
+    expect(task?.links).toEqual(['ok']);
+    for (const key of ['type', 'ticketKey', 'description', 'repos']) {
+      expect(key in task!).toBe(false);
+    }
+  });
+
+  it('never takes lifecycle fields from the message', () => {
+    // The sender describes work; ids, sessions and completion belong to the app.
+    const state = createState();
+
+    const outcome = importInboxTask(state, {
+      title: 'T', id: 'task-999', sessionIds: ['s1'], completedAt: 5, useWorktree: true,
+      claudeSessions: [{ uuid: 'x', cwd: '/a' }],
+    }, 0);
+
+    const task = outcome.kind === 'imported' ? outcome.task : undefined;
+    expect(task?.id).toBe('task-1');
+    expect(task?.sessionIds).toEqual([]);
+    for (const key of ['completedAt', 'useWorktree', 'claudeSessions']) {
+      expect(key in task!).toBe(false);
+    }
   });
 });

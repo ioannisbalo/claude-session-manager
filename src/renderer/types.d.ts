@@ -68,6 +68,11 @@ interface ElectronAPI {
   assembleWorkspace(taskId: string, branch: string, repos: string[]): Promise<WorkspaceResponse>;
   removeWorkspace(workspacePath: string): Promise<{ removed: string[]; leftovers: string[] }>;
   saveState(state: string): Promise<void>;
+  /** Tells main the restore is done, so inbox tasks can no longer be overwritten by it. */
+  inboxReady(): void;
+  finishInboxFile(file: string, outcome: 'done' | 'rejected'): Promise<void>;
+  onInboxTasks(callback: (messages: Array<{ file: string; raw: unknown }>) => void): void;
+  onInboxRejected(callback: (files: string[]) => void): void;
   loadState(): Promise<string | null>;
   getPathForFile(file: File): string;
   onSaveAndQuit(callback: () => Promise<void>): void;
@@ -197,6 +202,12 @@ declare const TaskLogic: {
   migrateSavedState(raw: unknown, now: number): SavedState;
   taskBranchName(task: Pick<Task, 'id' | 'title' | 'ticketKey'>): string;
   planRestore(task: Task, openByConversation: Map<string, string>, available: Set<string>): RestorePlan;
+  importInboxTask(state: AppState, raw: unknown, now: number): InboxOutcome;
 };
+
+type InboxOutcome =
+  | { kind: 'imported'; task: Task }
+  | { kind: 'duplicate'; task: Task }
+  | { kind: 'invalid' };
 
 // TerminalWrapper is declared in terminal.ts and loaded via script tag before app.ts

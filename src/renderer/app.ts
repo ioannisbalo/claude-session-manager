@@ -45,7 +45,50 @@ document.addEventListener('DOMContentLoaded', () => {
 
   initSidebarResizer();
 
-  // Attempt to restore previous state on startup
+  /**
+   * Create the tasks other tools dropped in the inbox. Saved before any message is retired, so a
+   * crash re-imports rather than loses one; a message whose ticket already has a task is retired
+   * without creating another.
+   */
+  window.api.onInboxTasks(async (messages) => {
+    const imported: Task[] = [];
+    const duplicates: Task[] = [];
+    const retire: Array<[string, 'done' | 'rejected']> = [];
+    for (const { file, raw } of messages) {
+      const outcome = TaskLogic.importInboxTask(appState, raw, Date.now());
+      if (outcome.kind === 'imported') imported.push(outcome.task);
+      if (outcome.kind === 'duplicate') duplicates.push(outcome.task);
+      retire.push([file, outcome.kind === 'invalid' ? 'rejected' : 'done']);
+    }
+
+    if (imported.length > 0) {
+      // A backlog task added while Backlog is collapsed would arrive invisible.
+      if (imported.some(t => t.status === 'backlog')) expandBacklog();
+      renderSidebar();
+      try {
+        await window.api.saveState(buildSavedState());
+      } catch (err) {
+        // Keep the messages: the next launch imports them again, and the ticket check dedupes.
+        showNotice(`Added ${imported.length} task(s) from the inbox, but saving failed: ${String(err)}`, 'error', 0);
+        return;
+      }
+    }
+    for (const [file, outcome] of retire) await window.api.finishInboxFile(file, outcome);
+
+    const lines: string[] = [];
+    for (const t of imported) lines.push(`Added ${t.ticketKey ? `${t.ticketKey} ` : ''}"${t.title}" to ${t.status === 'doing' ? 'Doing' : 'Backlog'}.`);
+    for (const t of duplicates) lines.push(`${t.ticketKey} already has a task: "${t.title}".`);
+    const rejected = retire.filter(([, o]) => o === 'rejected').map(([f]) => f);
+    if (rejected.length > 0) lines.push(`Not a valid task, moved to inbox/rejected/: ${rejected.join(', ')}`);
+    if (lines.length > 0) showNotice(lines.join('\n'), rejected.length > 0 ? 'warn' : 'info', rejected.length > 0 ? 0 : 6000);
+  });
+
+  window.api.onInboxRejected((files) => {
+    showNotice(`Could not read ${files.join(', ')} from the task inbox; moved to inbox/rejected/.`, 'warn', 0);
+  });
+
+  // Attempt to restore previous state on startup. The inbox opens only after it, either way:
+  // a task imported first would be replaced by the restored list.
   restoreState().then((restored) => {
     // Always render: the sections and their `+` buttons are the only way to
     // create a first task, so a fresh start must not leave the sidebar blank.
@@ -57,7 +100,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }).catch(() => {
     // A failed restore must still leave a usable sidebar rather than a blank one.
     renderSidebar();
-  });
+  }).finally(() => window.api.inboxReady());
 
 document.getElementById('new-session-btn')!.addEventListener('click', createNewSession);
   document.getElementById('rename-session-btn')!.addEventListener('click', () => {

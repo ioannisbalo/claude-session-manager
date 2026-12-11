@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import SessionManager, { CreateSessionOptions, Session } from './src/session-manager';
 import { isConversationId, transcriptExists } from './src/claude-transcripts';
+import { inboxDir, scanInbox, finishInboxFile } from './src/inbox';
+import { writeFileAtomic } from './src/atomic-write';
 import NotificationService from './src/notification';
 import { createTaskWorktrees, removeTaskWorktrees, worktreeRoot, WorktreeError } from './src/worktree';
 import { checkoutTaskBranches } from './src/branch';
@@ -430,7 +432,51 @@ function createWindow(): void {
 
   ipcMain.handle('state:save', (_event: IpcMainInvokeEvent, state: string) => {
     lastKnownState = state;
-    fs.writeFileSync(statePath, state, 'utf-8');
+    writeFileAtomic(statePath, state);
+  });
+
+  // --- Inbox: tasks other tools ask the app to create (see src/inbox.ts) ---
+  //
+  // Main only reads and retires files; the renderer owns the task list, so it creates the tasks,
+  // saves, and only then has main delete the message — a crash in between imports it again, and
+  // the ticket-key check turns that into a no-op. Scanning starts when the renderer says its
+  // restore is done: a task added before then would be replaced by the restored list.
+  const inbox = inboxDir();
+  const inFlight = new Set<string>(); // sent to the renderer, not yet retired
+  let inboxStarted = false;
+  let scanTimer: NodeJS.Timeout | undefined;
+
+  const scanAndSend = () => {
+    const scan = scanInbox(inbox, Date.now());
+    for (const file of scan.broken) finishInboxFile(inbox, file, 'rejected');
+    if (scan.broken.length > 0 && !win.isDestroyed()) win.webContents.send('inbox:rejected', scan.broken);
+
+    const fresh = scan.ready.filter(m => !inFlight.has(m.file));
+    for (const m of fresh) inFlight.add(m.file);
+    if (fresh.length > 0 && !win.isDestroyed()) win.webContents.send('inbox:tasks', fresh);
+
+    if (scan.pending) scheduleScan(1000); // a file still being written; look again shortly
+  };
+  // Debounced: one write fires several watch events.
+  const scheduleScan = (delayMs = 200) => {
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(scanAndSend, delayMs);
+  };
+
+  ipcMain.on('inbox:ready', () => {
+    if (inboxStarted) return;
+    inboxStarted = true;
+    try {
+      fs.mkdirSync(inbox, { recursive: true });
+      fs.watch(inbox, () => scheduleScan());
+    } catch { /* no watching; the launch scan below still runs */ }
+    scanAndSend();
+  });
+
+  ipcMain.handle('inbox:finish', (_event: IpcMainInvokeEvent, file: unknown, outcome: unknown) => {
+    if (typeof file !== 'string' || (outcome !== 'done' && outcome !== 'rejected')) return;
+    finishInboxFile(inbox, file, outcome);
+    inFlight.delete(file);
   });
 
   // Intercept window close before the window is destroyed so the renderer can

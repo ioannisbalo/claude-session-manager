@@ -56,6 +56,15 @@ contextBridge.exposeInMainWorld('api', {
   removeWorkspace: (workspacePath: string): Promise<unknown> =>
     ipcRenderer.invoke('workspace:remove', workspacePath),
   saveState: (state: string): Promise<void> => ipcRenderer.invoke('state:save', state),
+  inboxReady: (): void => ipcRenderer.send('inbox:ready'),
+  finishInboxFile: (file: string, outcome: 'done' | 'rejected'): Promise<void> =>
+    ipcRenderer.invoke('inbox:finish', file, outcome),
+  onInboxTasks: (callback: (messages: Array<{ file: string; raw: unknown }>) => void): void => {
+    ipcRenderer.on('inbox:tasks', (_, messages) => callback(messages));
+  },
+  onInboxRejected: (callback: (files: string[]) => void): void => {
+    ipcRenderer.on('inbox:rejected', (_, files) => callback(files));
+  },
   loadState: (): Promise<string | null> => ipcRenderer.invoke('state:load'),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   onSaveAndQuit: (callback: () => Promise<void>): void => {

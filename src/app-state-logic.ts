@@ -618,3 +618,52 @@ export function migrateSavedState(raw: unknown, now: number): SavedState {
     taskCounter: typeof counter === 'number' ? counter : 0,
   };
 }
+
+/** What became of one inbox message. `duplicate` names the task that already holds its ticket. */
+export type InboxOutcome =
+  | { kind: 'imported'; task: Task }
+  | { kind: 'duplicate'; task: Task }
+  | { kind: 'invalid' };
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+
+/**
+ * Turn an inbox message — a task another tool asked the app to create — into a task.
+ *
+ * A message describes work, so only the fields createTask takes are read: id, sessions, completion
+ * and conversations belong to the app and are never taken from outside. A title is required, and a
+ * status must be one a new task can have; anything else optional of the wrong shape is dropped,
+ * as migrateSavedState does, rather than costing the whole task.
+ *
+ * A message whose ticket already has a task is a duplicate, matched case-insensitively: running
+ * the sender twice must not create the task twice.
+ */
+export function importInboxTask(state: AppState, raw: unknown, now: number): InboxOutcome {
+  if (!isRecord(raw) || Array.isArray(raw)) return { kind: 'invalid' };
+
+  const { title, status } = raw;
+  if (typeof title !== 'string' || title.trim() === '') return { kind: 'invalid' };
+  if (status !== undefined && status !== 'backlog' && status !== 'doing') return { kind: 'invalid' };
+
+  const ticketKey = typeof raw.ticketKey === 'string' && raw.ticketKey.trim() !== ''
+    ? raw.ticketKey.trim()
+    : undefined;
+  if (ticketKey !== undefined) {
+    const wanted = ticketKey.toLowerCase();
+    for (const task of state.tasks.values()) {
+      if (task.ticketKey?.toLowerCase() === wanted) return { kind: 'duplicate', task };
+    }
+  }
+
+  const fields: TaskFields = {};
+  if (ticketKey !== undefined) fields.ticketKey = ticketKey;
+  if (isTaskType(raw.type)) fields.type = raw.type;
+  if (typeof raw.description === 'string' && raw.description !== '') fields.description = raw.description;
+  const links = strings(raw.links);
+  if (links.length > 0) fields.links = links;
+  const repos = strings(raw.repos);
+  if (repos.length > 0) fields.repos = repos;
+
+  return { kind: 'imported', task: createTask(state, title, status ?? 'backlog', now, fields) };
+}
